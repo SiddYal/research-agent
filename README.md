@@ -1,5 +1,9 @@
 # Autonomous Research Agent
 
+[![CI](https://github.com/SiddYal/research-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/SiddYal/research-agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Live demo](https://img.shields.io/badge/demo-live-brightgreen.svg)](https://research-agent-17x0.onrender.com)
+
 Ask a research question; get back a report in which **every factual sentence is cited and every
 claim behind it has been cross-checked against independent sources**, plus metrics that score
 the report automatically.
@@ -11,6 +15,10 @@ question ─▶ plan ─▶ (you approve) ─▶ search ─▶ clean + sanitize 
 ```
 
 Built with LangGraph, FastAPI, PostgreSQL + pgvector, and OpenAI or Claude.
+
+| Review the plan before anything is searched | Read the cited report, its scores and step timeline |
+|---|---|
+| ![Plan review: objective, scope and editable subquestions](docs/images/plan-review.png) | ![Finished report with score cards and per-step timeline](docs/images/report.png) |
 
 ## Why
 
@@ -93,6 +101,27 @@ Job states: `queued → running → awaiting_approval → running → completed`
 
 ## Architecture
 
+```mermaid
+graph TD
+    start([question]) --> planner
+    ask([follow-up question]) --> fplanner[followup_planner]
+    fplanner --> fapproval{followup_approval}
+    fapproval -- rejected --> stop
+    fapproval -- approved --> search
+    planner --> approval{human_approval}
+    approval -- rejected --> stop([end])
+    approval -- approved --> search
+    search --> ingest
+    ingest --> retrieve
+    retrieve --> extract[extract_claims]
+    extract --> verify
+    verify -- unresolved claims, rounds left --> followup[followup_search]
+    followup --> verify
+    verify -- otherwise --> writer
+    writer --> evaluate
+    evaluate --> done([report + metrics])
+```
+
 Details are in [docs/architecture.md](docs/architecture.md). In short:
 
 - **LangGraph** orchestrates ten nodes over a single typed `ResearchState`, checkpointed after
@@ -167,6 +196,8 @@ for the full list.
 ```bash
 pip install -r requirements-dev.txt
 pytest
+ruff check . && ruff format --check .   # lint and formatting
+mypy                                      # type checks
 ```
 
 The suite runs offline with deterministic fakes for the LLM, search and web. It covers every node
