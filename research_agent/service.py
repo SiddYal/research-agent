@@ -12,12 +12,13 @@ import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 import structlog
 from langgraph.types import Command
-from sqlalchemy import func, select, update
+from sqlalchemy import CursorResult, func, select, update
 
 from research_agent.config import Settings, get_settings
 from research_agent.db import ResearchJob, TimelineRecord, session_scope
@@ -65,7 +66,7 @@ def default_deps(settings: Settings) -> Deps:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _start_of_day() -> datetime:
@@ -105,15 +106,24 @@ class ResearchService:
 
     # ------------------------------------------------------------ public API
 
-    def create_job(self, question: str, auto_approve: bool = False, client_ip: str | None = None,
-                   model: str | None = None) -> str:
+    def create_job(
+        self, question: str, auto_approve: bool = False, client_ip: str | None = None, model: str | None = None
+    ) -> str:
         model = model or self.default_model
         if model not in {m.id for m in self.models}:
             raise ValueError(f"unknown model {model!r}")
         job_id = str(uuid.uuid4())
         with session_scope() as s:
-            s.add(ResearchJob(id=job_id, question=question.strip(), status="queued",
-                              model=model, auto_approve=auto_approve, client_ip=client_ip))
+            s.add(
+                ResearchJob(
+                    id=job_id,
+                    question=question.strip(),
+                    status="queued",
+                    model=model,
+                    auto_approve=auto_approve,
+                    client_ip=client_ip,
+                )
+            )
         log.info("job_created", job_id=job_id, model=model)
         return job_id
 
@@ -146,22 +156,26 @@ class ResearchService:
     def ask(self, job_id: str, question: str, background: bool = True):
         """Researches a follow-up question on a completed job and edits its report."""
         if not self._claim(job_id, ("completed",)):
-            raise InvalidJobState(f"job is {self.get_job_row(job_id).status}; follow-up questions "
-                                  "can be asked once the report is complete")
+            raise InvalidJobState(
+                f"job is {self.get_job_row(job_id).status}; follow-up questions "
+                "can be asked once the report is complete"
+            )
         job = self.get_job_row(job_id)
         fu = FollowUp(question=question.strip(), asked_at=_utcnow(), base_cost_usd=job.cost_usd or 0.0)
         # Listed straight away, so a client polling the job can show the follow-up's progress.
         result = dict(job.result or {})
         result["followups"] = result.get("followups", []) + [
-            fu.model_dump(mode="json", exclude={"base_cost_usd"}) | {"subquestions": []}]
+            fu.model_dump(mode="json", exclude={"base_cost_usd"}) | {"subquestions": []}
+        ]
         self._update(job_id, result=result)
         return self.submit(job_id, followup=fu) if background else self.run(job_id, followup=fu)
 
     def resume(self, job_id: str, background: bool = True):
         """Retries a failed job from its last checkpoint (completed nodes are not re-run)."""
         if not self._claim(job_id, ("failed", "queued", "running")):
-            raise InvalidJobState(f"job is {self.get_job_row(job_id).status}; "
-                                  "only failed or interrupted jobs can be resumed")
+            raise InvalidJobState(
+                f"job is {self.get_job_row(job_id).status}; only failed or interrupted jobs can be resumed"
+            )
         return self.submit(job_id) if background else self.run(job_id)
 
     def recover_inflight(self) -> list[str]:
@@ -176,12 +190,13 @@ class ResearchService:
     def spent_today(self) -> float:
         with session_scope() as s:
             spent = s.scalar(
-                select(func.coalesce(func.sum(ResearchJob.cost_usd), 0.0))
-                .where(ResearchJob.created_at >= _start_of_day())
+                select(func.coalesce(func.sum(ResearchJob.cost_usd), 0.0)).where(
+                    ResearchJob.created_at >= _start_of_day()
+                )
             )
             active = s.scalar(select(func.count()).where(ResearchJob.status.in_(ACTIVE)))
         # Reserve the per-job budget for jobs still running.
-        return float(spent) + active * self.settings.max_job_cost_usd
+        return float(spent or 0.0) + (active or 0) * self.settings.max_job_cost_usd
 
     def get_job_row(self, job_id: str) -> ResearchJob:
         with session_scope() as s:
@@ -210,8 +225,14 @@ class ResearchService:
             "completed_at": job.completed_at,
             "evaluation": job.evaluation,
             "timeline": [
-                {"node": e.node, "started_at": e.started_at, "duration_ms": e.duration_ms,
-                 "success": e.success, "error": e.error, "cost_usd": round(e.cost_usd, 5)}
+                {
+                    "node": e.node,
+                    "started_at": e.started_at,
+                    "duration_ms": e.duration_ms,
+                    "success": e.success,
+                    "error": e.error,
+                    "cost_usd": round(e.cost_usd, 5),
+                }
                 for e in events
             ],
             "has_report": job.report is not None,
@@ -229,9 +250,17 @@ class ResearchService:
     def list_jobs(self, limit: int = 20) -> list[dict]:
         with session_scope() as s:
             rows = s.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc()).limit(limit)).all()
-            return [{"job_id": r.id, "question": r.question, "status": r.status,
-                     "model_label": self.model_label(r.model), "created_at": r.created_at,
-                     "cost_usd": round(r.cost_usd or 0.0, 5)} for r in rows]
+            return [
+                {
+                    "job_id": r.id,
+                    "question": r.question,
+                    "status": r.status,
+                    "model_label": self.model_label(r.model),
+                    "created_at": r.created_at,
+                    "cost_usd": round(r.cost_usd or 0.0, 5),
+                }
+                for r in rows
+            ]
 
     def model_label(self, model_id: str | None) -> str:
         known = {m.id: m.label for m in [*self.models, *CATALOG]}
@@ -249,17 +278,19 @@ class ResearchService:
         snap = self.graph.get_state(config)
         st = ResearchState.model_validate(snap.values) if snap.values else None
         if followup is not None:
+            if st is None:
+                raise InvalidJobState("job has no saved state to follow up on")
             # Re-enter the finished thread from START; it routes to the follow-up planner.
-            st = st.model_copy(update={"followups": st.followups + [followup], "active": [],
-                                       "verification_round": 0})
-            graph_input = st.model_dump()
+            st = st.model_copy(update={"followups": st.followups + [followup], "active": [], "verification_round": 0})
+            graph_input: dict[str, Any] | Command | None = st.model_dump()
         elif resume is not None:
             graph_input = Command(resume=resume)
         elif snap.values:
             graph_input = None  # continue from the last checkpoint
         else:
-            graph_input = ResearchState(job_id=job_id, question=job.question,
-                                        auto_approve=job.auto_approve).model_dump()
+            graph_input = ResearchState(
+                job_id=job_id, question=job.question, auto_approve=job.auto_approve
+            ).model_dump()
 
         self._update(job_id, status="running", error=None)
         try:
@@ -315,11 +346,27 @@ class ResearchService:
     @staticmethod
     def _result_summary(st: ResearchState) -> dict:
         return {
-            "sources": [s.model_dump(include={"id", "url", "title", "domain", "published", "fetched",
-                                              "quality", "injection_flags"}) for s in st.sources],
-            "claims": [c.model_dump(include={"id", "text", "status", "source_id", "supporting_sources",
-                                             "contradicting_sources", "notes", "final_confidence"})
-                       for c in st.verified_claims],
+            "sources": [
+                s.model_dump(
+                    include={"id", "url", "title", "domain", "published", "fetched", "quality", "injection_flags"}
+                )
+                for s in st.sources
+            ],
+            "claims": [
+                c.model_dump(
+                    include={
+                        "id",
+                        "text",
+                        "status",
+                        "source_id",
+                        "supporting_sources",
+                        "contradicting_sources",
+                        "notes",
+                        "final_confidence",
+                    }
+                )
+                for c in st.verified_claims
+            ],
             "errors": st.errors,
         }
 
@@ -341,9 +388,16 @@ class ResearchService:
         """
         files = {
             "report.md": ((st.report or "").encode("utf-8"), "text/markdown; charset=utf-8"),
-            "run.json": (json.dumps({"state": st.model_dump(mode="json", exclude={"chunks"}),
-                                     "evaluation": evaluation.model_dump() if evaluation else None},
-                                    indent=2).encode("utf-8"), "application/json"),
+            "run.json": (
+                json.dumps(
+                    {
+                        "state": st.model_dump(mode="json", exclude={"chunks"}),
+                        "evaluation": evaluation.model_dump() if evaluation else None,
+                    },
+                    indent=2,
+                ).encode("utf-8"),
+                "application/json",
+            ),
         }
         for n, text in enumerate(st.report_versions, 1):  # earlier versions, after follow-ups
             files[f"report.v{n}.md"] = (text.encode("utf-8"), "text/markdown; charset=utf-8")
@@ -381,10 +435,13 @@ class ResearchService:
         approvals, only one wins."""
         self.get_job_row(job_id)  # JobNotFound for unknown ids
         with session_scope() as s:
-            claimed = s.execute(
-                update(ResearchJob)
-                .where(ResearchJob.id == job_id, ResearchJob.status.in_(from_statuses))
-                .values(status="running", error=None)
+            claimed = cast(
+                "CursorResult[Any]",
+                s.execute(
+                    update(ResearchJob)
+                    .where(ResearchJob.id == job_id, ResearchJob.status.in_(from_statuses))
+                    .values(status="running", error=None)
+                ),
             ).rowcount
         return claimed == 1
 

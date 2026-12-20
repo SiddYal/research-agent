@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ClaimStatus = Literal["verified", "uncertain", "contradicted"]
+Stance = Literal["supports", "contradicts", "irrelevant"]
 
 
 class SubQuestion(BaseModel):
@@ -67,7 +68,7 @@ class Claim(BaseModel):
 class Evidence(BaseModel):
     source_id: str
     chunk_id: str
-    stance: Literal["supports", "contradicts", "irrelevant"]
+    stance: Stance
     note: str = ""
 
 
@@ -153,6 +154,19 @@ class ResearchState(BaseModel):
     def active_subquestions(self) -> list[SubQuestion]:
         subqs = self.plan.subquestions if self.plan else []
         return [sq for sq in subqs if sq.id in self.active] if self.active else subqs
+
+    def require_plan(self) -> Plan:
+        """The plan; the planner sets it before any step that reads it."""
+        if self.plan is None:
+            raise ValueError("no research plan yet")
+        return self.plan
+
+    def require_followup(self) -> FollowUp:
+        """The follow-up being worked on; only follow-up steps call this."""
+        fu = self.pending_followup()
+        if fu is None:
+            raise ValueError("no follow-up in progress")
+        return fu
 
     def pending_followup(self) -> FollowUp | None:
         """The follow-up being worked on, if any."""

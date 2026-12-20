@@ -82,9 +82,7 @@ def llm_rerank(llm: LLM, query: str, candidates: list[Chunk], top_k: int) -> lis
         f'<passage id="{c.id}">\n{c.section + chr(10) if c.section else ""}{c.text[:900]}\n</passage>'
         for c in candidates
     )
-    result = llm.structured(
-        RERANK_SYSTEM, f"Question: {query}\n\n{listing}", _Scores, max_tokens=1500
-    )
+    result = llm.structured(RERANK_SYSTEM, f"Question: {query}\n\n{listing}", _Scores, max_tokens=1500)
     score = {s.chunk_id: s.relevance for s in result.scores}
     # Stable on ties, so fused rank still breaks them.
     ranked = sorted(candidates, key=lambda c: -score.get(c.id, 0))

@@ -13,8 +13,8 @@ from research_agent.tools.sanitize import REMOVED, sanitize_text
 from research_agent.tools.search import normalize_url
 from tests.fakes import INJECTION
 
-
 # ------------------------------------------------------------------ chunking
+
 
 def test_split_sections_keeps_headings():
     md = "intro text\n\n# A\n\nalpha\n\n## B\n\nbeta"
@@ -39,15 +39,19 @@ def test_tiny_fragments_dropped():
 
 # -------------------------------------------------------------- sanitization
 
+
 class _Judge:
     def __init__(self, verdict: bool):
         self.verdict = verdict
 
     def structured(self, system, user, schema, max_tokens=0):
         import re
+
         from research_agent.tools.sanitize import _Verdict
-        return schema(verdicts=[_Verdict(index=int(i), is_injection=self.verdict)
-                                for i in re.findall(r"\[(\d+)\]", user)])
+
+        return schema(
+            verdicts=[_Verdict(index=int(i), is_injection=self.verdict) for i in re.findall(r"\[(\d+)\]", user)]
+        )
 
 
 def test_strong_injection_removed_and_content_kept():
@@ -72,17 +76,21 @@ def test_text_about_injection_is_not_flagged():
 
 # ------------------------------------------------------------------ cleaning
 
+
 def test_clean_html_strips_boilerplate():
     body = " ".join(["The Eiffel Tower was completed in 1889 for the World's Fair in Paris."] * 6)
-    html = (f"<html><head><title>T</title></head><body><nav>Home | About | Login</nav>"
-            f"<article><h1>Eiffel</h1><p>{body}</p></article>"
-            f"<footer>Cookie settings. Subscribe to our newsletter!</footer></body></html>")
+    html = (
+        f"<html><head><title>T</title></head><body><nav>Home | About | Login</nav>"
+        f"<article><h1>Eiffel</h1><p>{body}</p></article>"
+        f"<footer>Cookie settings. Subscribe to our newsletter!</footer></body></html>"
+    )
     page = clean_html(html, "https://x.example.org/a")
     assert page and "1889" in page.text
     assert "Login" not in page.text and "newsletter" not in page.text
 
 
 # ----------------------------------------------------------------- retrieval
+
 
 def test_rrf_rewards_agreement():
     fused = dict(rrf([["a", "b", "c"], ["b", "a", "d"]]))
@@ -96,13 +104,16 @@ def test_hybrid_retrieval_finds_relevant_and_skips_flagged():
         Chunk(id="S3-c0", source_id="S3", text="Eiffel Tower height facts", flagged=True),
     ]
     emb, store = HashingEmbedder(128), MemoryVectorStore()
-    store.add("j", [(c.id, c.source_id, c.text, v) for c, v in zip(chunks, emb.embed([c.text for c in chunks]))])
+    store.add(
+        "j", [(c.id, c.source_id, c.text, v) for c, v in zip(chunks, emb.embed([c.text for c in chunks]), strict=True)]
+    )
     results = HybridRetriever("j", chunks, emb, store).search("how tall is the eiffel tower", k=3)
     assert results[0].id == "S1-c0"
     assert "S3-c0" not in [c.id for c in results]
 
 
 # ----------------------------------------------------------- misc utilities
+
 
 def test_normalize_url_dedupes_variants():
     assert normalize_url("https://WWW.Example.com/a/#frag") == normalize_url("https://example.com/a")
@@ -123,6 +134,7 @@ def test_plausible_date_drops_extractor_artefacts():
 
 def test_age_years():
     from datetime import date
+
     assert age_years("2020-06-01", date(2026, 6, 1)) == pytest.approx(6.0)
     assert age_years(None) is None
 

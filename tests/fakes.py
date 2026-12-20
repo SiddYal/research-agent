@@ -7,14 +7,14 @@ that both states a false height and carries a prompt-injection paragraph.
 from __future__ import annotations
 
 import re
-from typing import Callable
+from collections.abc import Callable
 
+from research_agent import evaluation as evaluation_mod
 from research_agent.nodes import followups as followups_mod
 from research_agent.nodes import planner as planner_mod
 from research_agent.nodes import verify as verify_mod
 from research_agent.nodes import writer as writer_mod
 from research_agent.tools import retrieval as retrieval_mod
-from research_agent import evaluation as evaluation_mod
 from research_agent.tools import sanitize as sanitize_mod
 from research_agent.tools.fetch import FetchedPage
 from research_agent.tools.search import SearchResult
@@ -121,34 +121,54 @@ class FakeLLM:
                 scope="Physical facts and history.",
                 outline=["Height", "History"],
                 subquestions=[
-                    planner_mod._SubQ(question="How tall is the Eiffel Tower?",
-                                      search_queries=["eiffel tower height"]),
-                    planner_mod._SubQ(question="When was the Eiffel Tower built?",
-                                      search_queries=["eiffel tower construction history"]),
+                    planner_mod._SubQ(question="How tall is the Eiffel Tower?", search_queries=["eiffel tower height"]),
+                    planner_mod._SubQ(
+                        question="When was the Eiffel Tower built?",
+                        search_queries=["eiffel tower construction history"],
+                    ),
                 ],
             )
         if schema is followups_mod._FollowUpPlanOut:
-            return schema(subquestions=[planner_mod._SubQ(question="How many people visit the Eiffel Tower?",
-                                                          search_queries=["eiffel tower visitors per year"])])
+            return schema(
+                subquestions=[
+                    planner_mod._SubQ(
+                        question="How many people visit the Eiffel Tower?",
+                        search_queries=["eiffel tower visitors per year"],
+                    )
+                ]
+            )
         if schema is writer_mod._Revision:
             claims = re.findall(r"- \(Q\d+\) (.*?) \[sources: ([^\]]+)\]", user)
             content = " ".join(f"{text.rstrip('.')} [{srcs}]." for text, srcs in claims)
-            return schema(edits=[writer_mod._Edit(action="insert", section="Executive summary",
-                                                  heading="Visitors", content=content)],
-                          summary="Added a Visitors section.")
+            return schema(
+                edits=[
+                    writer_mod._Edit(action="insert", section="Executive summary", heading="Visitors", content=content)
+                ],
+                summary="Added a Visitors section.",
+            )
         if schema is sanitize_mod._Verdicts:
-            return schema(verdicts=[sanitize_mod._Verdict(index=int(i), is_injection=True)
-                                    for i in _ids(r"\[(\d+)\]", user)])
+            return schema(
+                verdicts=[sanitize_mod._Verdict(index=int(i), is_injection=True) for i in _ids(r"\[(\d+)\]", user)]
+            )
         if schema is retrieval_mod._Scores:
-            return schema(scores=[retrieval_mod._Score(chunk_id=c, relevance=8)
-                                  for c in _ids(r'<passage id="([^"]+)"', user)])
+            return schema(
+                scores=[retrieval_mod._Score(chunk_id=c, relevance=8) for c in _ids(r'<passage id="([^"]+)"', user)]
+            )
         if schema is verify_mod._ClaimsOut:
             claims = []
             for cid, body in re.findall(r'<passage id="([^"]+)"[^>]*>\n(.*?)\n</passage>', user, re.S):
                 for sent in re.split(r"(?<=\.)\s+", body):
                     if re.search(r"\d", sent) and "Eiffel" in sent:
-                        claims.append(verify_mod._ClaimOut(text=sent.strip(), chunk_id=cid, entities=["Eiffel Tower"],
-                                                           numbers=re.findall(r"\d+", sent), dates=[], confidence=0.8))
+                        claims.append(
+                            verify_mod._ClaimOut(
+                                text=sent.strip(),
+                                chunk_id=cid,
+                                entities=["Eiffel Tower"],
+                                numbers=re.findall(r"\d+", sent),
+                                dates=[],
+                                confidence=0.8,
+                            )
+                        )
                         break
             return schema(claims=claims)
         if schema is verify_mod._Verdicts:
@@ -162,8 +182,12 @@ class FakeLLM:
                 verdicts.append(verify_mod._ClaimVerdict(claim_id=claim_id, assessments=assessments))
             return schema(verdicts=verdicts)
         if schema is evaluation_mod._Judgement:
-            return schema(statements=[evaluation_mod._Judged(index=int(i), supported=True)
-                                      for i in _ids(r"^\[(\d+)\]", user) or _ids(r"\n\[(\d+)\]", user)])
+            return schema(
+                statements=[
+                    evaluation_mod._Judged(index=int(i), supported=True)
+                    for i in _ids(r"^\[(\d+)\]", user) or _ids(r"\n\[(\d+)\]", user)
+                ]
+            )
         raise NotImplementedError(schema.__name__)
 
     def text(self, system, user, max_tokens=4000):

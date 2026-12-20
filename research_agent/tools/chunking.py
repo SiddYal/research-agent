@@ -69,7 +69,7 @@ def chunk_markdown(markdown: str, max_tokens: int = 450, overlap: int = 50) -> l
     """Returns [(section_heading, chunk_text)]."""
     chunks: list[tuple[str, str]] = []
     for heading, body in split_sections(markdown):
-        paragraphs = []
+        paragraphs: list[str] = []
         for p in re.split(r"\n\s*\n", body):
             p = p.strip()
             if not p:

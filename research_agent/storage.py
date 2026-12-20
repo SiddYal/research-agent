@@ -32,9 +32,13 @@ class S3ArtifactStore:
                 aws_access_key_id=settings.aws_access_key_id,
                 aws_secret_access_key=settings.aws_secret_access_key,
                 # Neon requires path-style addressing and SigV4.
-                config=Config(s3={"addressing_style": "path"}, signature_version="s3v4",
-                              retries={"max_attempts": 4, "mode": "standard"},
-                              connect_timeout=10, read_timeout=30),
+                config=Config(
+                    s3={"addressing_style": "path"},
+                    signature_version="s3v4",
+                    retries={"max_attempts": 4, "mode": "standard"},
+                    connect_timeout=10,
+                    read_timeout=30,
+                ),
             )
         self.client = client
         self.bucket = settings.reports_bucket

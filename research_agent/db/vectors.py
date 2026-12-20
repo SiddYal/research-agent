@@ -39,13 +39,10 @@ class SqlVectorStore:
             return
         with session_scope() as s:
             s.execute(
-                delete(ChunkRecord).where(
-                    ChunkRecord.job_id == job_id, ChunkRecord.chunk_id.in_([i[0] for i in items])
-                )
+                delete(ChunkRecord).where(ChunkRecord.job_id == job_id, ChunkRecord.chunk_id.in_([i[0] for i in items]))
             )
             s.add_all(
-                ChunkRecord(job_id=job_id, chunk_id=c, source_id=src, text=t, embedding=e)
-                for c, src, t, e in items
+                ChunkRecord(job_id=job_id, chunk_id=c, source_id=src, text=t, embedding=e) for c, src, t, e in items
             )
 
     def search(self, job_id: str, query: list[float], k: int) -> list[tuple[str, float]]:
@@ -55,13 +52,13 @@ class SqlVectorStore:
 
                 q = literal(query, type_=Vector(len(query)))
                 dist = ChunkRecord.embedding.op("<=>", return_type=Float())(q)
-                rows = s.execute(
+                hits = s.execute(
                     select(ChunkRecord.chunk_id, dist.label("d"))
                     .where(ChunkRecord.job_id == job_id)
                     .order_by(dist)
                     .limit(k)
                 ).all()
-                return [(cid, 1.0 - float(d)) for cid, d in rows]
+                return [(cid, 1.0 - float(d)) for cid, d in hits]
             rows = s.execute(
                 select(ChunkRecord.chunk_id, ChunkRecord.embedding).where(ChunkRecord.job_id == job_id)
             ).all()

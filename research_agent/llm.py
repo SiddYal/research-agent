@@ -51,7 +51,7 @@ class UsageMeter:
     output_tokens: int = 0
     cost_usd: float = 0.0
     calls: int = 0
-    parents: tuple["UsageMeter", ...] = ()
+    parents: tuple[UsageMeter, ...] = ()
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record(self, model: str, input_tokens: int, output_tokens: int) -> None:
@@ -117,9 +117,7 @@ class OpenAILLM:
         import openai
 
         self.model = settings.openai_model
-        self.client = openai.OpenAI(
-            api_key=settings.openai_api_key, timeout=settings.llm_timeout_s, max_retries=0
-        )
+        self.client = openai.OpenAI(api_key=settings.openai_api_key, timeout=settings.llm_timeout_s, max_retries=0)
         self._retry = with_retry(settings.llm_max_attempts)
 
     def structured(self, system: str, user: str, schema: type[T], max_tokens: int = 4000) -> T:
@@ -211,18 +209,14 @@ class OpenAIEmbedder:
 
         self.model = settings.embedding_model
         self.dim = settings.embedding_dim
-        self.client = openai.OpenAI(
-            api_key=settings.openai_api_key, timeout=settings.llm_timeout_s, max_retries=0
-        )
+        self.client = openai.OpenAI(api_key=settings.openai_api_key, timeout=settings.llm_timeout_s, max_retries=0)
         self._retry = with_retry(settings.llm_max_attempts)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for i in range(0, len(texts), 96):
             batch = [t[:8000] or " " for t in texts[i : i + 96]]
-            resp = self._retry(self.client.embeddings.create)(
-                model=self.model, input=batch, dimensions=self.dim
-            )
+            resp = self._retry(self.client.embeddings.create)(model=self.model, input=batch, dimensions=self.dim)
             _record(self.model, resp.usage.prompt_tokens, 0)
             out.extend(d.embedding for d in sorted(resp.data, key=lambda d: d.index))
         return out
@@ -244,7 +238,7 @@ class HashingEmbedder:
     def _one(self, text: str) -> list[float]:
         vec = [0.0] * self.dim
         words = re.findall(r"[a-z0-9]+", text.lower())
-        for gram in words + [f"{a} {b}" for a, b in zip(words, words[1:])]:
+        for gram in words + [f"{a} {b}" for a, b in zip(words, words[1:], strict=False)]:
             h = int.from_bytes(hashlib.blake2b(gram.encode(), digest_size=8).digest(), "little")
             vec[h % self.dim] += 1.0 if (h >> 63) & 1 else -1.0
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
@@ -276,7 +270,9 @@ def available_models(settings: Settings | None = None) -> list[ModelOption]:
     except RuntimeError:  # no key configured at all
         return options
     if not any(m.id == default_id for m in options):  # a model set via env but not in the catalog
-        options.append(ModelOption(default_id, settings.provider, settings.model, f"{settings.provider} · {settings.model}"))
+        options.append(
+            ModelOption(default_id, settings.provider, settings.model, f"{settings.provider} · {settings.model}")
+        )
     return sorted(options, key=lambda m: m.id != default_id)
 
 

@@ -49,8 +49,16 @@ def collect_sources(
                 continue
             seen.add(key)
             buckets.setdefault(sq_id, []).append(
-                Source(id="", url=r.url, title=r.title, snippet=r.snippet, query=query,
-                       subquestion_id=sq_id, domain=domain, quality=source_quality(domain))
+                Source(
+                    id="",
+                    url=r.url,
+                    title=r.title,
+                    snippet=r.snippet,
+                    query=query,
+                    subquestion_id=sq_id,
+                    domain=domain,
+                    quality=source_quality(domain),
+                )
             )
     # Round-robin across subquestions so one broad query can't crowd out the rest.
     picked: list[Source] = []
@@ -71,7 +79,7 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
 
     sanitizer_llm = deps.llm if s.llm_sanitizer else None
     out_sources, chunks = [], []
-    for src, page in zip(sources, pages):
+    for src, page in zip(sources, pages, strict=True):
         src = src.model_copy()
         if page:
             src.fetched = True
@@ -89,16 +97,15 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
         pieces = chunk_markdown(text, s.chunk_tokens, s.chunk_overlap_tokens) if page else [("", text)]
         for n, (section, chunk_text) in enumerate(pieces):
             if chunk_text.strip() and chunk_text.strip() != "[removed: suspected prompt-injection text]":
-                chunks.append(Chunk(id=f"{src.id}-c{n}", source_id=src.id, text=chunk_text,
-                                    section=section, position=n))
+                chunks.append(
+                    Chunk(id=f"{src.id}-c{n}", source_id=src.id, text=chunk_text, section=section, position=n)
+                )
         out_sources.append(src)
 
     if chunks:
         titles = {src.id: src.title for src in out_sources}
-        vectors = deps.embedder.embed(
-            [f"{titles[c.source_id]}\n{c.section}\n{c.text}" for c in chunks]
-        )
-        deps.store.add(job_id, [(c.id, c.source_id, c.text, v) for c, v in zip(chunks, vectors)])
+        vectors = deps.embedder.embed([f"{titles[c.source_id]}\n{c.section}\n{c.text}" for c in chunks])
+        deps.store.add(job_id, [(c.id, c.source_id, c.text, v) for c, v in zip(chunks, vectors, strict=True)])
     return out_sources, chunks
 
 

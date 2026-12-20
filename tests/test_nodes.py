@@ -134,8 +134,13 @@ def test_evaluate_scores_report(verified, deps):
 
 def test_followup_adds_sources_for_uncertain_claims(verified, deps):
     uncertain = verified.verified_claims[0].model_copy(update={"status": "uncertain", "contradicting_sources": []})
-    st = verified.model_copy(update={"verified_claims": [uncertain], "sources": verified.sources[:1],
-                                     "chunks": [c for c in verified.chunks if c.source_id == "S1"]})
+    st = verified.model_copy(
+        update={
+            "verified_claims": [uncertain],
+            "sources": verified.sources[:1],
+            "chunks": [c for c in verified.chunks if c.source_id == "S1"],
+        }
+    )
     assert needs_followup(st, max_rounds=1)
     update = followup_node(st, deps)
     assert update["verification_round"] == 1
@@ -145,8 +150,9 @@ def test_followup_adds_sources_for_uncertain_claims(verified, deps):
 
 def test_reverify_skips_claims_without_new_evidence(verified, deps):
     uncertain = verified.verified_claims[0].model_copy(update={"status": "uncertain", "contradicting_sources": []})
-    st = verified.model_copy(update={"verified_claims": [uncertain], "extracted_claims": [uncertain],
-                                     "verification_round": 1})
+    st = verified.model_copy(
+        update={"verified_claims": [uncertain], "extracted_claims": [uncertain], "verification_round": 1}
+    )
     calls_before = len(deps.llm.calls)
     update = verify_node(st, deps)  # no follow-up sources were added, so nothing to re-judge
     assert len(deps.llm.calls) == calls_before
@@ -156,16 +162,31 @@ def test_reverify_skips_claims_without_new_evidence(verified, deps):
 def test_keyword_query_is_short():
     from research_agent.nodes.verify import keyword_query
 
-    q = keyword_query(_claim(text="Pinecone charges $0.33 per GB of storage and $8.25 per million read "
-                                  "units for serverless indexes in 2026", entities=["Pinecone"]))
+    q = keyword_query(
+        _claim(
+            text="Pinecone charges $0.33 per GB of storage and $8.25 per million read "
+            "units for serverless indexes in 2026",
+            entities=["Pinecone"],
+        )
+    )
     assert q.startswith("Pinecone") and len(q.split()) <= 9 and "per" not in q.split()[:2]
 
 
 # ------------------------------------------------------- verification rules
 
+
 def _claim(**kw):
-    return Claim(**{"id": "C1", "text": "x", "source_id": "S1", "chunk_id": "S1-c0",
-                    "subquestion_id": "Q1", "confidence": 0.8, **kw})
+    return Claim(
+        **{
+            "id": "C1",
+            "text": "x",
+            "source_id": "S1",
+            "chunk_id": "S1-c0",
+            "subquestion_id": "Q1",
+            "confidence": 0.8,
+            **kw,
+        }
+    )
 
 
 SOURCES = {
@@ -201,6 +222,7 @@ def test_stale_numeric_claims_lose_confidence():
 
 
 # ------------------------------------------------------------ eval helpers
+
 
 def test_citation_helpers():
     text = "Growth was 40% [S1, S3]. Margins fell [S2]. Not cited here at all today."

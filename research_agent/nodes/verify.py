@@ -8,7 +8,7 @@ for one more round of targeted search before being marked uncertain.
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, Field
 
@@ -16,13 +16,23 @@ from research_agent.logging import get_logger
 from research_agent.nodes.base import UNTRUSTED_NOTE, Deps, traced, wrap_source
 from research_agent.nodes.retrieve import make_retriever
 from research_agent.nodes.search import collect_sources, ingest_sources
-from research_agent.state import Chunk, Claim, Evidence, ResearchState, Source, VerifiedClaim
+from research_agent.state import (
+    Chunk,
+    Claim,
+    ClaimStatus,
+    Evidence,
+    ResearchState,
+    Source,
+    Stance,
+    VerifiedClaim,
+)
 from research_agent.tools.quality import age_years
 
 log = get_logger(__name__)
 
 
 # ---------------------------------------------------------------- extraction
+
 
 class _ClaimOut(BaseModel):
     text: str = Field(description="One self-contained factual statement, understandable on its own")
@@ -52,6 +62,11 @@ def _terms(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
+def _title(state: ResearchState, source_id: str) -> str:
+    src = state.source(source_id)
+    return src.title if src else ""
+
+
 def is_duplicate(text: str, seen: list[set[str]], threshold: float = 0.8) -> bool:
     """Near-duplicate check (Jaccard over word sets): overlapping subquestions often
     retrieve the same passage and would otherwise yield the same claim twice."""
@@ -68,9 +83,7 @@ def extract_node(state: ResearchState, deps: Deps) -> dict:
         chunks = [chunk_map[cid] for cid in state.retrieved.get(sq.id, []) if cid in chunk_map]
         if not chunks:
             continue
-        passages = "\n\n".join(
-            wrap_source(c.source_id, state.source(c.source_id).title, c.text, c.id) for c in chunks
-        )
+        passages = "\n\n".join(wrap_source(c.source_id, _title(state, c.source_id), c.text, c.id) for c in chunks)
         out = deps.llm.structured(
             EXTRACT_SYSTEM.format(max_claims=deps.settings.max_claims_per_subquestion),
             f"Subquestion: {sq.question}\n\n{passages}",
@@ -85,15 +98,24 @@ def extract_node(state: ResearchState, deps: Deps) -> dict:
             if is_duplicate(c.text, seen):
                 continue
             seen.append(_terms(c.text))
-            claims.append(Claim(
-                id=f"C{len(claims) + 1}", text=c.text, source_id=chunk.source_id, chunk_id=chunk.id,
-                subquestion_id=sq.id, entities=c.entities, numbers=c.numbers, dates=c.dates,
-                confidence=max(0.0, min(1.0, c.confidence)),
-            ))
+            claims.append(
+                Claim(
+                    id=f"C{len(claims) + 1}",
+                    text=c.text,
+                    source_id=chunk.source_id,
+                    chunk_id=chunk.id,
+                    subquestion_id=sq.id,
+                    entities=c.entities,
+                    numbers=c.numbers,
+                    dates=c.dates,
+                    confidence=max(0.0, min(1.0, c.confidence)),
+                )
+            )
     return {"extracted_claims": claims}
 
 
 # -------------------------------------------------------------- verification
+
 
 class _Assessment(BaseModel):
     chunk_id: str
@@ -118,12 +140,11 @@ Judge only from the passages, not from your own knowledge. Assess every passage 
 {UNTRUSTED_NOTE}"""
 
 
-def decide_status(claim: Claim, evidence: list[Evidence], sources: dict[str, Source],
-                  stale_after_years: float = 3.0) -> VerifiedClaim:
+def decide_status(
+    claim: Claim, evidence: list[Evidence], sources: dict[str, Source], stale_after_years: float = 3.0
+) -> VerifiedClaim:
     """Deterministic verdict from per-passage stances (kept out of the LLM so it's testable)."""
-    origin_ok = not any(
-        e.chunk_id == claim.chunk_id and e.stance != "supports" for e in evidence
-    )
+    origin_ok = not any(e.chunk_id == claim.chunk_id and e.stance != "supports" for e in evidence)
     support = {e.source_id for e in evidence if e.stance == "supports"}
     if origin_ok:
         support.add(claim.source_id)
@@ -133,6 +154,7 @@ def decide_status(claim: Claim, evidence: list[Evidence], sources: dict[str, Sou
     quality = max((sources[s].quality for s in support if s in sources), default=0.0)
 
     notes = []
+    status: ClaimStatus
     if not origin_ok:
         notes.append("the cited passage does not clearly state this claim")
     if contra and contra_w >= support_w:
@@ -157,13 +179,18 @@ def decide_status(claim: Claim, evidence: list[Evidence], sources: dict[str, Sou
     origin = sources.get(claim.source_id)
     freshness = origin.published if origin else None
     age = age_years(freshness)
-    if age is not None and age > stale_after_years and (claim.numbers or claim.dates):
+    if freshness and age is not None and age > stale_after_years and (claim.numbers or claim.dates):
         notes.append(f"source is from {freshness[:4]}; figures may be out of date")
         confidence *= 0.85
     return VerifiedClaim(
-        **claim.model_dump(), status=status, supporting_sources=sorted(support),
-        contradicting_sources=sorted(contra), evidence=evidence, notes="; ".join(notes),
-        freshness=freshness, final_confidence=round(max(0.0, min(1.0, confidence)), 3),
+        **claim.model_dump(),
+        status=status,
+        supporting_sources=sorted(support),
+        contradicting_sources=sorted(contra),
+        evidence=evidence,
+        notes="; ".join(notes),
+        freshness=freshness,
+        final_confidence=round(max(0.0, min(1.0, confidence)), 3),
     )
 
 
@@ -190,8 +217,9 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
     else:  # re-check only what follow-up retrieval was meant to resolve
         unresolved = {c.id for c in _unresolved(state)}
         done = {c.id: c for c in state.verified_claims if c.id not in unresolved}
-        todo = [Claim(**c.model_dump(include=set(Claim.model_fields)))
-                for c in state.verified_claims if c.id not in done]
+        todo = [
+            Claim(**c.model_dump(include=set(Claim.model_fields))) for c in state.verified_claims if c.id not in done
+        ]
 
     retriever = make_retriever(state, deps)
     chunk_map = state.chunk_map()
@@ -217,8 +245,7 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
         blocks = []
         for c in batch:
             passages = "\n".join(
-                wrap_source(ch.source_id, sources[ch.source_id].title, ch.text[:1500], ch.id)
-                for ch in evidence[c.id]
+                wrap_source(ch.source_id, sources[ch.source_id].title, ch.text[:1500], ch.id) for ch in evidence[c.id]
             )
             blocks.append(f'<claim id="{c.id}">{c.text}</claim>\nEvidence:\n{passages}')
         out = deps.llm.structured(VERIFY_SYSTEM, "\n\n---\n\n".join(blocks), _Verdicts, max_tokens=2500)
@@ -229,8 +256,14 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
             for a in verdicts[c.id].assessments if c.id in verdicts else []:
                 stance = a.stance.strip().lower()
                 if a.chunk_id in ev_chunks and stance in ("supports", "contradicts", "irrelevant"):
-                    assessed.append(Evidence(source_id=ev_chunks[a.chunk_id].source_id,
-                                             chunk_id=a.chunk_id, stance=stance, note=a.note))
+                    assessed.append(
+                        Evidence(
+                            source_id=ev_chunks[a.chunk_id].source_id,
+                            chunk_id=a.chunk_id,
+                            stance=cast(Stance, stance),
+                            note=a.note,
+                        )
+                    )
             results[c.id] = decide_status(c, assessed, sources)
 
     ordered = [results[c.id] for c in state.extracted_claims if c.id in results]
@@ -242,8 +275,11 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
 def _unresolved(state: ResearchState) -> list[VerifiedClaim]:
     """Uncorroborated claims from the current pass (earlier passes' verdicts are final)."""
     active = {sq.id for sq in state.active_subquestions()}
-    return [c for c in state.verified_claims
-            if c.status == "uncertain" and not c.contradicting_sources and c.subquestion_id in active]
+    return [
+        c
+        for c in state.verified_claims
+        if c.status == "uncertain" and not c.contradicting_sources and c.subquestion_id in active
+    ]
 
 
 def needs_followup(state: ResearchState, max_rounds: int) -> bool:
@@ -274,5 +310,4 @@ def followup_node(state: ResearchState, deps: Deps) -> dict:
         ingested, new_chunks = ingest_sources(deps, state.job_id, new)
         sources += ingested
         chunks += new_chunks
-    return {"sources": sources, "chunks": chunks, "errors": errors,
-            "verification_round": state.verification_round + 1}
+    return {"sources": sources, "chunks": chunks, "errors": errors, "verification_round": state.verification_round + 1}

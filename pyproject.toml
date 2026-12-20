@@ -7,3 +7,17 @@ requires-python = ">=3.12"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning:slowapi.*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["prototype", "node_modules"]
+
+[tool.ruff.lint]
+# pyflakes + pycodestyle, import order, bugbear, pyupgrade
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+packages = ["research_agent"]

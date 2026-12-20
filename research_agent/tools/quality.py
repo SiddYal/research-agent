@@ -6,12 +6,38 @@ import re
 from datetime import date
 
 HIGH = {
-    "wikipedia.org", "arxiv.org", "nature.com", "science.org", "nih.gov", "who.int",
-    "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "ft.com",
-    "economist.com", "acm.org", "ieee.org", "springer.com", "sciencedirect.com",
-    "github.com", "docs.python.org", "developer.mozilla.org", "openai.com", "anthropic.com",
-    "aws.amazon.com", "cloud.google.com", "learn.microsoft.com", "kubernetes.io", "mckinsey.com",
-    "gartner.com", "statista.com", "brookings.edu", "pewresearch.org", "britannica.com",
+    "wikipedia.org",
+    "arxiv.org",
+    "nature.com",
+    "science.org",
+    "nih.gov",
+    "who.int",
+    "reuters.com",
+    "apnews.com",
+    "bbc.com",
+    "bbc.co.uk",
+    "nytimes.com",
+    "ft.com",
+    "economist.com",
+    "acm.org",
+    "ieee.org",
+    "springer.com",
+    "sciencedirect.com",
+    "github.com",
+    "docs.python.org",
+    "developer.mozilla.org",
+    "openai.com",
+    "anthropic.com",
+    "aws.amazon.com",
+    "cloud.google.com",
+    "learn.microsoft.com",
+    "kubernetes.io",
+    "mckinsey.com",
+    "gartner.com",
+    "statista.com",
+    "brookings.edu",
+    "pewresearch.org",
+    "britannica.com",
 }
 LOW = {"quora.com", "reddit.com", "medium.com", "pinterest.com", "answers.com", "fandom.com"}
 
@@ -22,7 +48,7 @@ def source_quality(domain: str) -> float:
         return 0.9
     if any(d == h or d.endswith("." + h) for h in HIGH):
         return 0.85
-    if any(d == l or d.endswith("." + l) for l in LOW):
+    if any(d == low or d.endswith("." + low) for low in LOW):
         return 0.35
     return 0.55
 

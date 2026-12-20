@@ -42,14 +42,17 @@ def appendix(state: ResearchState, report_body: str) -> str:
     parts = []
     if flagged:
         parts.append("## Contested and unverified claims\n")
-        parts.append("These claims were found in sources but did not pass verification, "
-                     "so the report above does not rely on them.\n")
+        parts.append(
+            "These claims were found in sources but did not pass verification, "
+            "so the report above does not rely on them.\n"
+        )
         for c in flagged:
-            src = ", ".join(c.supporting_sources) or c.source_id
-            parts.append(f"- **{c.status.upper()}**: {c.text} [{src}] — {c.notes or 'insufficient evidence'}")
+            cited_by = ", ".join(c.supporting_sources) or c.source_id
+            parts.append(f"- **{c.status.upper()}**: {c.text} [{cited_by}] — {c.notes or 'insufficient evidence'}")
         parts.append("")
     cited = sorted(
-        {s for s in _cited_ids(report_body)} | {s for c in flagged for s in c.supporting_sources + c.contradicting_sources},
+        {s for s in _cited_ids(report_body)}
+        | {s for c in flagged for s in c.supporting_sources + c.contradicting_sources},
         key=lambda s: int(s[1:]),
     )
     parts.append("## References\n")
@@ -69,13 +72,18 @@ def _cited_ids(text: str) -> list[str]:
 
 # ------------------------------------------------------------ follow-up edits
 
+
 class _Edit(BaseModel):
     action: Literal["append", "insert", "replace"]
-    section: str = Field(description="append/replace: the exact heading of the section to change. "
-                                     "insert: the exact heading of the section the new one goes after")
+    section: str = Field(
+        description="append/replace: the exact heading of the section to change. "
+        "insert: the exact heading of the section the new one goes after"
+    )
     heading: str = Field(default="", description="insert only: the new section's heading, without '##'")
-    content: str = Field(description="append: only the new paragraph(s). insert: the new section's text. "
-                                     "replace: the section's full rewritten text. Never the heading line")
+    content: str = Field(
+        description="append: only the new paragraph(s). insert: the new section's text. "
+        "replace: the section's full rewritten text. Never the heading line"
+    )
 
 
 class _Revision(BaseModel):
@@ -102,7 +110,8 @@ Today's date is {today}."""
 
 def split_sections(body: str) -> tuple[str, list[tuple[str, str]]]:
     """'# Title' preamble, then (heading, content) for each '## ' section, in order."""
-    preamble, sections = [], []
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
     for line in body.strip().splitlines():
         if line.startswith("## "):
             sections.append((line[3:].strip(), []))
@@ -170,29 +179,36 @@ def revise_report(state: ResearchState, deps: Deps) -> dict:
     """Edits the existing report with a follow-up's new verified claims."""
     from research_agent.evaluation import report_body
 
-    fu = state.pending_followup()
+    fu = state.require_followup()
     new_ids = set(fu.subquestion_ids)
     new = [c for c in state.verified_claims if c.subquestion_id in new_ids and c.status == "verified"]
-    body = report_body(state.report).strip()
+    body = report_body(state.report or "").strip()
     changed: list[str] = []
     if not new:
         revised = body
-        summary = ("No new claims could be verified against independent sources, so the report's text "
-                   "wasn't changed. Any unverified findings are listed under contested claims.")
+        summary = (
+            "No new claims could be verified against independent sources, so the report's text "
+            "wasn't changed. Any unverified findings are listed under contested claims."
+        )
     else:
         preamble, sections = split_sections(body)
         shown = "\n\n".join(f"## {h}\n{c}" for h, c in sections)
-        user = (f"Original research question: {state.question}\nFollow-up question: {fu.question}\n\n"
-                f"Current report (title: {preamble.lstrip('# ').strip()}):\n\n{shown}\n\n"
-                f"NEW verified claims:\n{format_claims(new)}")
+        user = (
+            f"Original research question: {state.question}\nFollow-up question: {fu.question}\n\n"
+            f"Current report (title: {preamble.lstrip('# ').strip()}):\n\n{shown}\n\n"
+            f"NEW verified claims:\n{format_claims(new)}"
+        )
         system = REVISE_SYSTEM.format(today=date.today().isoformat())
         out = deps.llm.structured(system, user, _Revision, max_tokens=4000)
         if not apply_edits(body, out.edits)[1]:
             log.warning("revision_no_change", new_claims=len(new))
             out = deps.llm.structured(
-                system, f"{user}\n\nYour edits didn't change the report. Work the NEW claims into it: "
-                "\"append\" them to the most relevant section, or \"insert\" a new one.", _Revision,
-                max_tokens=4000)
+                system,
+                f"{user}\n\nYour edits didn't change the report. Work the NEW claims into it: "
+                '"append" them to the most relevant section, or "insert" a new one.',
+                _Revision,
+                max_tokens=4000,
+            )
         edits = out.edits
         lost = dropped_citations(body, apply_edits(body, edits)[0])
         if lost:
@@ -202,11 +218,18 @@ def revise_report(state: ResearchState, deps: Deps) -> dict:
             problems = "; ".join(f'"{h}" no longer cites {", ".join(ids)}' for h, ids in lost.items())
             kept = [e.heading or e.section for e in edits if not _is_replace_of(e, lost)]
             retry = deps.llm.structured(
-                system, f"{user}\n\nYour edit to these sections removed existing content: {problems}. "
-                "Return a \"replace\" edit for each of them only: the section's existing content, every fact "
+                system,
+                f"{user}\n\nYour edit to these sections removed existing content: {problems}. "
+                'Return a "replace" edit for each of them only: the section\'s existing content, every fact '
                 "and citation, plus whatever new material belongs in that section. "
-                + (f"Your other edits ({'; '.join(kept)}) are kept as they are, so don't repeat their content."
-                   if kept else ""), _Revision, max_tokens=4000)
+                + (
+                    f"Your other edits ({'; '.join(kept)}) are kept as they are, so don't repeat their content."
+                    if kept
+                    else ""
+                ),
+                _Revision,
+                max_tokens=4000,
+            )
             redone = {_norm(e.section): e for e in retry.edits if e.action == "replace"}
             edits = [redone.get(_norm(e.section), e) if _is_replace_of(e, lost) else e for e in edits]
             still = dropped_citations(body, apply_edits(body, edits)[0])
@@ -224,9 +247,14 @@ def revise_report(state: ResearchState, deps: Deps) -> dict:
     report = _with_appendix(state, revised)  # contested claims and references now include the new ones
     versions = state.report_versions + [state.report] if report != state.report else state.report_versions
     followups = list(state.followups)
-    followups[-1] = fu.model_copy(update={
-        "status": "completed", "summary": summary, "changed_sections": list(dict.fromkeys(changed)),
-        "version": len(versions) + 1 if report != state.report else None})
+    followups[-1] = fu.model_copy(
+        update={
+            "status": "completed",
+            "summary": summary,
+            "changed_sections": list(dict.fromkeys(changed)),
+            "version": len(versions) + 1 if report != state.report else None,
+        }
+    )
     return {"report": report, "report_versions": versions, "followups": followups, "active": []}
 
 
@@ -239,7 +267,7 @@ def writer_node(state: ResearchState, deps: Deps) -> dict:
     if state.pending_followup():
         return revise_report(state, deps)
     verified = [c for c in state.verified_claims if c.status == "verified"]
-    plan = state.plan
+    plan = state.require_plan()
     if not verified:
         body = (
             f"# {state.question}\n\n## Executive summary\n\nNo claims could be verified against "

@@ -61,7 +61,7 @@ def approval_node(state: ResearchState, deps: Deps) -> dict:
     """
     if state.auto_approve:
         return {"approved": True}
-    decision = interrupt({"type": "plan_approval", "plan": state.plan.model_dump()})
+    decision = interrupt({"type": "plan_approval", "plan": state.require_plan().model_dump()})
     update: dict = {"approved": bool(decision.get("approved"))}
     if decision.get("plan"):
         edited = Plan.model_validate(decision["plan"])

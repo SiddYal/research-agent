@@ -1,14 +1,14 @@
 """HTTP API.
 
-    GET  /models                   models the server can use
-    POST /research                 submit a question            -> 202 {job_id, status}
-    GET  /research                 recent jobs
-    GET  /research/{id}            status, plan, timeline, metrics
-    POST /research/{id}/approve    approve / edit / reject the plan
-    POST /research/{id}/resume     retry a failed job from its last checkpoint
-    POST /research/{id}/followup   research a follow-up question and edit the report
-    GET  /research/{id}/report     the report (Markdown, or JSON with sources & claims)
-    GET  /health
+GET  /models                   models the server can use
+POST /research                 submit a question            -> 202 {job_id, status}
+GET  /research                 recent jobs
+GET  /research/{id}            status, plan, timeline, metrics
+POST /research/{id}/approve    approve / edit / reject the plan
+POST /research/{id}/resume     retry a failed job from its last checkpoint
+POST /research/{id}/followup   research a follow-up question and edit the report
+GET  /research/{id}/report     the report (Markdown, or JSON with sources & claims)
+GET  /health
 """
 
 from __future__ import annotations
@@ -44,8 +44,13 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "service", None) is None:  # tests inject one with fake deps
         app.state.service = ResearchService(settings)
     recovered = app.state.service.recover_inflight()
-    log.info("api_started", version=__version__, provider=settings.provider, model=settings.model,
-             recovered_jobs=len(recovered))
+    log.info(
+        "api_started",
+        version=__version__,
+        provider=settings.provider,
+        model=settings.model,
+        recovered_jobs=len(recovered),
+    )
     yield
     app.state.service.pool.shutdown(wait=False, cancel_futures=True)
 
@@ -98,7 +103,7 @@ def _job_or_404(svc: ResearchService, job_id: str) -> dict:
     try:
         return svc.get_job(job_id)
     except JobNotFound:
-        raise HTTPException(404, "job not found")
+        raise HTTPException(404, "job not found") from None
 
 
 @app.post("/research", status_code=202)
@@ -117,8 +122,9 @@ def submit_research(request: Request, body: ResearchRequest):
 @app.get("/models")
 def list_models(request: Request):
     svc = service(request)
-    return [{"id": m.id, "label": m.label, "provider": m.provider, "default": m.id == svc.default_model}
-            for m in svc.models]
+    return [
+        {"id": m.id, "label": m.label, "provider": m.provider, "default": m.id == svc.default_model} for m in svc.models
+    ]
 
 
 @app.get("/research")
@@ -139,7 +145,7 @@ def approve_research(request: Request, job_id: str, body: ApprovalRequest):
     try:
         svc.approve(job_id, body.approved, body.plan)
     except InvalidJobState as e:
-        raise HTTPException(409, str(e))
+        raise HTTPException(409, str(e)) from e
     return {"job_id": job_id, "status": "running" if body.approved else "rejecting"}
 
 
@@ -153,7 +159,7 @@ def resume_research(request: Request, job_id: str):
     try:
         svc.resume(job_id)
     except InvalidJobState as e:
-        raise HTTPException(409, str(e))
+        raise HTTPException(409, str(e)) from e
     return {"job_id": job_id, "status": "running"}
 
 
@@ -167,7 +173,7 @@ def ask_followup(request: Request, job_id: str, body: FollowUpRequest):
     try:
         svc.ask(job_id, body.question)
     except InvalidJobState as e:
-        raise HTTPException(409, str(e))
+        raise HTTPException(409, str(e)) from e
     return {"job_id": job_id, "status": "running"}
 
 
@@ -184,8 +190,7 @@ def get_report(request: Request, job_id: str, format: str = "md", version: int |
         raise HTTPException(404, f"no version {version} of this report")
     if format == "json":
         extra = {k: v for k, v in (job.result or {}).items() if k != "versions"}
-        return {"job_id": job_id, "question": job.question, "report": report,
-                "evaluation": job.evaluation, **extra}
+        return {"job_id": job_id, "question": job.question, "report": report, "evaluation": job.evaluation, **extra}
     return PlainTextResponse(report, media_type="text/markdown; charset=utf-8")
 
 

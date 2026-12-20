@@ -80,27 +80,32 @@ def evaluate(state: ResearchState, llm: LLM | None) -> Evaluation:
         numbered = "\n".join(f"[{i}] {s}" for i, s in enumerate(sents))
         try:
             out = llm.structured(
-                JUDGE_SYSTEM, f"Verified claims:\n{claims}\n\nReport statements:\n{numbered}",
-                _Judgement, max_tokens=2500,
+                JUDGE_SYSTEM,
+                f"Verified claims:\n{claims}\n\nReport statements:\n{numbered}",
+                _Judgement,
+                max_tokens=2500,
             )
             unsupported = [sents[j.index] for j in out.statements if not j.supported and 0 <= j.index < len(sents)]
         except Exception as e:
             log.warning("hallucination_judge_failed", error=repr(e))
 
-    return finalize_totals(Evaluation(
-        citation_coverage=round(len(cited) / len(sents), 3) if sents else 0.0,
-        cited_sources=len(valid),
-        unique_domains=len(domains),
-        source_diversity=round(len(domains) / len(valid), 3) if valid else 0.0,
-        invalid_citations=[i for i in ids if i not in known],
-        hallucination_risk=round(len(unsupported) / len(sents), 3) if sents else 0.0,
-        unsupported_statements=unsupported,
-        claims_total=len(state.verified_claims),
-        claims_verified=len(verified),
-        claims_uncertain=sum(c.status == "uncertain" for c in state.verified_claims),
-        claims_contradicted=sum(c.status == "contradicted" for c in state.verified_claims),
-        injection_flags=sum(len(s.injection_flags) for s in state.sources),
-    ), state)
+    return finalize_totals(
+        Evaluation(
+            citation_coverage=round(len(cited) / len(sents), 3) if sents else 0.0,
+            cited_sources=len(valid),
+            unique_domains=len(domains),
+            source_diversity=round(len(domains) / len(valid), 3) if valid else 0.0,
+            invalid_citations=[i for i in ids if i not in known],
+            hallucination_risk=round(len(unsupported) / len(sents), 3) if sents else 0.0,
+            unsupported_statements=unsupported,
+            claims_total=len(state.verified_claims),
+            claims_verified=len(verified),
+            claims_uncertain=sum(c.status == "uncertain" for c in state.verified_claims),
+            claims_contradicted=sum(c.status == "contradicted" for c in state.verified_claims),
+            injection_flags=sum(len(s.injection_flags) for s in state.sources),
+        ),
+        state,
+    )
 
 
 def finalize_totals(evaluation: Evaluation, state: ResearchState) -> Evaluation:
@@ -111,9 +116,11 @@ def finalize_totals(evaluation: Evaluation, state: ResearchState) -> Evaluation:
     """
     timeline = state.timeline
     latency = sum(e.duration_ms for e in timeline if e.node != "human_approval") / 1000
-    return evaluation.model_copy(update={
-        "latency_s": round(latency, 2),
-        "cost_usd": round(state.cost_usd, 5),
-        "tokens": sum(e.tokens for e in timeline),
-        "llm_calls": sum(e.llm_calls for e in timeline),
-    })
+    return evaluation.model_copy(
+        update={
+            "latency_s": round(latency, 2),
+            "cost_usd": round(state.cost_usd, 5),
+            "tokens": sum(e.tokens for e in timeline),
+            "llm_calls": sum(e.llm_calls for e in timeline),
+        }
+    )

@@ -74,14 +74,17 @@ def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver | None = None):
         "followup_approval": followup_approval_node,
     }
     for name, fn in nodes.items():
-        g.add_node(name, (lambda f: lambda state: f(state, deps))(fn),
-                   retry_policy=None if name in ("human_approval", "followup_approval") else RETRY)
+        g.add_node(
+            name,
+            (lambda f: lambda state: f(state, deps))(fn),
+            retry_policy=None if name in ("human_approval", "followup_approval") else RETRY,
+        )
 
-    g.add_conditional_edges(START, lambda s: "followup_planner" if s.pending_followup() else "planner",
-                            ["planner", "followup_planner"])
+    g.add_conditional_edges(
+        START, lambda s: "followup_planner" if s.pending_followup() else "planner", ["planner", "followup_planner"]
+    )
     g.add_edge("followup_planner", "followup_approval")
-    g.add_conditional_edges("followup_approval",
-                            lambda s: "search" if s.pending_followup() else END, ["search", END])
+    g.add_conditional_edges("followup_approval", lambda s: "search" if s.pending_followup() else END, ["search", END])
     g.add_edge("planner", "human_approval")
     g.add_conditional_edges("human_approval", lambda s: "search" if s.approved else END, ["search", END])
     g.add_edge("search", "ingest")
@@ -106,7 +109,8 @@ def _serde() -> JsonPlusSerializer:
     from research_agent import state as state_module
 
     models = [
-        obj for obj in vars(state_module).values()
+        obj
+        for obj in vars(state_module).values()
         if isinstance(obj, type) and issubclass(obj, BaseModel) and obj.__module__ == state_module.__name__
     ]
     return JsonPlusSerializer(allowed_msgpack_modules=models)
@@ -126,7 +130,8 @@ def make_checkpointer(settings: Settings | None = None) -> BaseCheckpointSaver:
             max_size=settings.worker_threads + 2,
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         )
-        saver = PostgresSaver(pool, serde=_serde())
+        # dict_row is set through kwargs, which the pool's generic type can't see.
+        saver = PostgresSaver(pool, serde=_serde())  # type: ignore[arg-type]
         saver.setup()
         return saver
 

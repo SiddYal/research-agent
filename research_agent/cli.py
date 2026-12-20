@@ -1,10 +1,10 @@
 """Command-line interface.
 
-    python -m research_agent "How do vector databases compare for RAG workloads?"
-    python -m research_agent "..." --yes --out report.md     # skip plan approval
-    python -m research_agent --list
-    python -m research_agent --resume <job_id>
-    python -m research_agent --show <job_id>
+python -m research_agent "How do vector databases compare for RAG workloads?"
+python -m research_agent "..." --yes --out report.md     # skip plan approval
+python -m research_agent --list
+python -m research_agent --resume <job_id>
+python -m research_agent --show <job_id>
 """
 
 from __future__ import annotations
@@ -37,9 +37,11 @@ def show_plan(plan: dict) -> None:
 
 
 def edit_plan(plan: dict) -> dict:
-    console.print("Enter replacement subquestions, one per line; a blank line finishes. "
-                  "Each new subquestion is also used as its search query.")
-    subqs = []
+    console.print(
+        "Enter replacement subquestions, one per line; a blank line finishes. "
+        "Each new subquestion is also used as its search query."
+    )
+    subqs: list[dict] = []
     while line := input(f"  Q{len(subqs) + 1}: ").strip():
         subqs.append({"id": f"Q{len(subqs) + 1}", "question": line, "search_queries": [line]})
     if subqs:
@@ -54,8 +56,10 @@ def show_metrics(job: dict) -> None:
         ("Citation coverage", f"{ev.get('citation_coverage', 0):.0%}"),
         ("Hallucination risk", f"{ev.get('hallucination_risk', 0):.0%}"),
         ("Sources cited / unique domains", f"{ev.get('cited_sources', 0)} / {ev.get('unique_domains', 0)}"),
-        ("Claims verified / uncertain / contradicted",
-         f"{ev.get('claims_verified', 0)} / {ev.get('claims_uncertain', 0)} / {ev.get('claims_contradicted', 0)}"),
+        (
+            "Claims verified / uncertain / contradicted",
+            f"{ev.get('claims_verified', 0)} / {ev.get('claims_uncertain', 0)} / {ev.get('claims_contradicted', 0)}",
+        ),
         ("Injection attempts removed", str(ev.get("injection_flags", 0))),
         ("Latency", f"{ev.get('latency_s', 0):.1f}s"),
         ("LLM calls / tokens", f"{ev.get('llm_calls', 0)} / {ev.get('tokens', 0):,}"),
@@ -68,8 +72,9 @@ def show_metrics(job: dict) -> None:
     for col in ("node", "duration", "ok", "cost"):
         timeline.add_column(col)
     for e in job["timeline"]:
-        timeline.add_row(e["node"], f"{e['duration_ms'] / 1000:.1f}s", "yes" if e["success"] else "NO",
-                         f"${e['cost_usd']:.4f}")
+        timeline.add_row(
+            e["node"], f"{e['duration_ms'] / 1000:.1f}s", "yes" if e["success"] else "NO", f"${e['cost_usd']:.4f}"
+        )
     console.print(timeline)
 
 
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     report = svc.get_job_row(job_id).report
-    console.print(Markdown(report))
+    console.print(Markdown(report or ""))
     show_metrics(job)
     if args.out:
         args.out.write_text(report, encoding="utf-8")

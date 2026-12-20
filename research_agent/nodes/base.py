@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import wraps
-from typing import Callable
 
 from langgraph.errors import GraphBubbleUp
 
@@ -32,7 +32,7 @@ class Deps:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def traced(name: str):
@@ -56,24 +56,38 @@ def traced(name: str):
                 except Exception as e:
                     ended = _now()
                     event = TimelineEvent(
-                        node=name, started_at=started, ended_at=ended,
+                        node=name,
+                        started_at=started,
+                        ended_at=ended,
                         duration_ms=int((ended - started).total_seconds() * 1000),
-                        success=False, error=repr(e)[:500], cost_usd=meter.cost_usd,
-                        llm_calls=meter.calls, tokens=meter.input_tokens + meter.output_tokens,
+                        success=False,
+                        error=repr(e)[:500],
+                        cost_usd=meter.cost_usd,
+                        llm_calls=meter.calls,
+                        tokens=meter.input_tokens + meter.output_tokens,
                     )
                     deps.on_event(state.job_id, event)
                     log.exception("node_failed", node=name, job_id=state.job_id)
                     raise
             ended = _now()
             event = TimelineEvent(
-                node=name, started_at=started, ended_at=ended,
+                node=name,
+                started_at=started,
+                ended_at=ended,
                 duration_ms=int((ended - started).total_seconds() * 1000),
-                success=True, cost_usd=meter.cost_usd, llm_calls=meter.calls,
+                success=True,
+                cost_usd=meter.cost_usd,
+                llm_calls=meter.calls,
                 tokens=meter.input_tokens + meter.output_tokens,
             )
             deps.on_event(state.job_id, event)
-            log.info("node_finished", node=name, job_id=state.job_id,
-                     duration_ms=event.duration_ms, cost_usd=round(meter.cost_usd, 5))
+            log.info(
+                "node_finished",
+                node=name,
+                job_id=state.job_id,
+                duration_ms=event.duration_ms,
+                cost_usd=round(meter.cost_usd, 5),
+            )
             update["timeline"] = state.timeline + [event]
             update["cost_usd"] = state.cost_usd + meter.cost_usd
             return update

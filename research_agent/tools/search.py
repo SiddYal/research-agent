@@ -16,8 +16,15 @@ log = get_logger(__name__)
 
 # Pages that rarely contain extractable article text.
 SKIP_DOMAINS = {
-    "youtube.com", "m.youtube.com", "facebook.com", "instagram.com", "tiktok.com",
-    "x.com", "twitter.com", "pinterest.com", "linkedin.com",
+    "youtube.com",
+    "m.youtube.com",
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "x.com",
+    "twitter.com",
+    "pinterest.com",
+    "linkedin.com",
 }
 
 
@@ -72,8 +79,7 @@ class TavilySearch:
         )
         resp.raise_for_status()
         return [
-            SearchResult(r.get("title", ""), r["url"], r.get("content", ""))
-            for r in resp.json().get("results", [])
+            SearchResult(r.get("title", ""), r["url"], r.get("content", "")) for r in resp.json().get("results", [])
         ]
 
 
