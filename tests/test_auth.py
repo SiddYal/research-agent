@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy import update
 
 from research_agent.api import auth
 from research_agent.config import get_settings
@@ -19,7 +20,7 @@ from research_agent.db import ResearchJob, session_scope
 from research_agent.db.vectors import SqlVectorStore
 from research_agent.llm import HashingEmbedder
 from research_agent.nodes import Deps
-from research_agent.service import ResearchService
+from research_agent.service import ACTIVE, ResearchService
 from tests.fakes import FakeFetcher, FakeLLM, FakeSearch
 
 QUESTION = "What are the key facts about the Eiffel Tower?"
@@ -48,7 +49,7 @@ def github_mode(monkeypatch):
 
 
 @pytest.fixture
-def svc(settings) -> ResearchService:
+def svc(settings):
     deps = Deps(
         llm=FakeLLM(),
         embedder=HashingEmbedder(settings.embedding_dim),
@@ -57,7 +58,13 @@ def svc(settings) -> ResearchService:
         fetcher=FakeFetcher(),
         settings=settings,
     )
-    return ResearchService(settings, deps=deps, checkpointer=InMemorySaver())
+    svc = ResearchService(settings, deps=deps, checkpointer=InMemorySaver())
+    yield svc
+    # Running and queued jobs reserve budget against the spend caps. Let this test's background
+    # jobs finish, and close any it created but never ran, so nothing carries into the next test.
+    svc.pool.shutdown(wait=True)
+    with session_scope() as s:
+        s.execute(update(ResearchJob).where(ResearchJob.status.in_(ACTIVE)).values(status="failed"))
 
 
 @pytest.fixture
@@ -227,12 +234,11 @@ def test_rate_limit_is_per_user_not_shared(alice, bob, svc, monkeypatch):
     assert bob.post("/research", json=payload).status_code == 202  # Bob has his own allowance
 
 
-def test_jobs_record_their_owner(alice, svc, monkeypatch):
+def test_jobs_record_their_owner(alice):
     from sqlalchemy import select
 
     from research_agent.db import User
 
-    monkeypatch.setattr(svc, "spent_today", lambda user_id=None: 0.0)  # earlier tests' jobs may still run
     job_id = start_job(alice)
     with session_scope() as s:
         owner = s.get(ResearchJob, job_id).user_id
