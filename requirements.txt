@@ -23,6 +23,8 @@ anyio==4.15.1
     #   openai
     #   starlette
     #   watchfiles
+authlib==1.9.12
+    # via -r requirements.in
 babel==2.18.0
     # via courlan
 boto3==1.43.123
@@ -37,6 +39,8 @@ certifi==2026.10.23
     #   httpx
     #   requests
     #   trafilatura
+cffi==2.1.1
+    # via cryptography
 charset-normalizer==3.5.2
     # via
     #   htmldate
@@ -48,6 +52,10 @@ click==8.5.0
     #   uvicorn
 courlan==1.4.0
     # via trafilatura
+cryptography==51.0.1
+    # via
+    #   authlib
+    #   joserfc
 dateparser==1.4.3
     # via htmldate
 ddgs==9.16.1
@@ -89,6 +97,8 @@ idna==3.20
     #   httpx
     #   httpx2
     #   requests
+itsdangerous==2.2.0
+    # via -r requirements.in
 jiter==0.18.0
     # via
     #   anthropic
@@ -97,6 +107,8 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
+joserfc==1.8.0
+    # via authlib
 jsonpatch==1.37
     # via langchain-core
 jsonpointer==3.5
@@ -186,6 +198,8 @@ psycopg-pool==3.3.3
     # via
     #   -r requirements.in
     #   langgraph-checkpoint-postgres
+pycparser==3.12
+    # via cffi
 pydantic==2.14.1
     # via
     #   -r requirements.in

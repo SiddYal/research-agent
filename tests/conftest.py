@@ -11,6 +11,9 @@ os.environ["REPORTS_DIR"] = str(_tmp / "reports")
 # only what's set explicitly in the environment, as for DATABASE_URL.
 os.environ.setdefault("DATABASE_URL_UNPOOLED", "")
 os.environ.setdefault("REPORTS_BUCKET", "")
+# Local mode unless a test switches to GitHub sign-in itself (tests/test_auth.py).
+os.environ["AUTH_MODE"] = "local"
+os.environ["ALLOWED_GITHUB_USERS"] = ""
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-used")
 os.environ["LLM_PROVIDER"] = "openai"
 

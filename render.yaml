@@ -27,6 +27,22 @@ services:
         sync: false
       - key: AWS_REGION
         sync: false
+      # Sign-in: required on the public site. The OAuth app's callback URL is
+      # https://<service>.onrender.com/auth/callback.
+      - key: AUTH_MODE
+        value: github
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SECURE_COOKIES
+        value: "true"
+      - key: ALLOWED_GITHUB_USERS
+        sync: false
+      - key: USER_DAILY_COST_CAP_USD
+        value: "0.50"
       - key: DAILY_COST_CAP_USD
         value: "2.00"
       - key: MAX_JOB_COST_USD
