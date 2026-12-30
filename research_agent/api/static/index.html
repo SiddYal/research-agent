@@ -201,6 +201,10 @@
     <div class="meta" id="job-meta"></div>
     <div class="meta hidden" id="job-pass"></div>
     <ol class="steps" id="steps"></ol>
+    <div id="draft" class="hidden">
+      <p class="hint" style="margin:12px 0 4px">Draft, still being checked</p>
+      <div id="draft-text" tabindex="0" aria-label="Draft report" style="white-space:pre-wrap;max-height:280px;overflow-y:auto"></div>
+    </div>
     <div id="job-error" class="error hidden"></div>
     <div id="job-notices" class="notice hidden"></div>
     <div class="row hidden" id="retry-row"><button id="retry" class="ghost">Retry from where it stopped</button></div>
@@ -617,13 +621,40 @@ function renderSteps(job) {
     }));
 }
 
+// While a job runs the server pushes changes and the draft. Polling stays on as a slow backup.
+let live = null;
+function watch(id) {
+  if (live?.jobId === id) return;
+  live?.close();
+  live = null;
+  $("draft-text").textContent = "";
+  show("draft", false);
+  if (!id) return;
+  const source = live = new EventSource(`/research/${id}/events`);
+  source.jobId = id;
+  source.addEventListener("update", () => poll());
+  source.addEventListener("done", () => { if (live === source) watch(null); poll(); });
+  source.addEventListener("open", () => { $("draft-text").textContent = ""; });  // a reconnect sends it all again
+  source.addEventListener("reset", () => { $("draft-text").textContent = ""; });
+  source.addEventListener("draft", (e) => {
+    const box = $("draft-text"), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    box.append(JSON.parse(e.data));
+    show("draft");
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  });
+}
+
 async function poll() {
   clearTimeout(timer);
   show("job", !!jobId);
-  if (!jobId) return;
+  if (!jobId) return watch(null);
+  const asked = jobId;
   let job;
-  try { job = await api(`/research/${jobId}`); }
+  try { job = await api(`/research/${asked}`); }
   catch (e) { showError("job-error", e.message); return; }
+  if (asked !== jobId) return;  // another job was opened meanwhile
+  const busy = ["queued", "running"].includes(job.status);
+  watch(busy ? asked : null);
 
   $("job-q").textContent = job.question;
   $("job-status").textContent = STATUS[job.status] || job.status;
@@ -654,7 +685,8 @@ async function poll() {
   if (job.has_report && job.status !== "review_required") renderFollowups(job);
   else show("followups", false);
   if (job.status !== lastStatus) { lastStatus = job.status; loadRecent(); }
-  if (["queued", "running"].includes(job.status)) timer = setTimeout(poll, 2000);
+  clearTimeout(timer);  // an update may have started another poll meanwhile
+  if (busy) timer = setTimeout(poll, live?.readyState === EventSource.OPEN ? 10000 : 2000);
 }
 
 $("retry").onclick = async () => {

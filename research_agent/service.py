@@ -26,8 +26,10 @@ from research_agent.db import ResearchJob, TimelineRecord, session_scope
 from research_agent.db.vectors import SqlVectorStore
 from research_agent.evaluation import finalize_totals
 from research_agent.graph import build_graph, make_checkpointer
+from research_agent.live import Broadcaster
 from research_agent.llm import (
     CATALOG,
+    LLM,
     BudgetExceeded,
     ModelOption,
     available_models,
@@ -41,6 +43,7 @@ from research_agent.nodes import Deps
 from research_agent.state import FollowUp, ResearchState, TimelineEvent
 from research_agent.storage import make_artifact_store
 from research_agent.tools.fetch import PageFetcher
+from research_agent.tools.page_cache import CachedFetcher
 from research_agent.tools.search import SearchProvider, make_search
 from research_agent.tools.snapshot import SnapshotFetcher, SnapshotSearch, SnapshotStore
 
@@ -60,16 +63,19 @@ class InvalidJobState(RuntimeError):
 def default_deps(settings: Settings) -> Deps:
     search: SearchProvider = make_search(settings)
     fetcher = PageFetcher(settings.fetch_timeout_s, settings.max_doc_chars)
+    if settings.page_cache_hours > 0 and settings.web_snapshots == "off":
+        fetcher = CachedFetcher(fetcher, settings.page_cache_hours)  # type: ignore[assignment]
     snapshots = None
     if settings.web_snapshots != "off":  # benchmarks: record or replay the web
         snapshots = SnapshotStore(settings.snapshot_dir, settings.web_snapshots)
         search, fetcher = SnapshotSearch(search, snapshots), SnapshotFetcher(fetcher, snapshots)  # type: ignore[assignment]
-    judge = None
-    if settings.judge_model:  # a different model grades the reports than writes them
-        option = model_option(settings.judge_model)
+
+    def named(setting: str, model_id: str) -> LLM:
+        option = model_option(model_id)
         if not getattr(settings, f"{option.provider}_api_key"):
-            raise ValueError(f"JUDGE_MODEL={settings.judge_model} needs {option.provider.upper()}_API_KEY")
-        judge = make_llm(settings, option)
+            raise ValueError(f"{setting}={model_id} needs {option.provider.upper()}_API_KEY")
+        return make_llm(settings, option)
+
     return Deps(
         llm=make_llm(settings),
         embedder=make_embedder(settings),
@@ -78,7 +84,9 @@ def default_deps(settings: Settings) -> Deps:
         fetcher=fetcher,
         settings=settings,
         snapshots=snapshots,
-        judge_llm=judge,
+        # A different model can grade the reports than writes them, or run some of the steps.
+        judge_llm=named("JUDGE_MODEL", settings.judge_model) if settings.judge_model else None,
+        routes={role: named(f"MODEL_ROUTES {role}", m) for role, m in settings.model_routes.items()},
         connectors=ConnectorHub(settings),
     )
 
@@ -100,7 +108,9 @@ class ResearchService:
         else:  # injected deps (tests): their LLM is the only model on offer
             self.models = [ModelOption(deps.llm.model, "custom", deps.llm.model, deps.llm.model)]
         self.deps = deps
+        self.live = Broadcaster()
         self.deps.on_event = self._record_event
+        self.deps.on_draft = self.live.draft
         self.connectors = self.deps.connectors = self.deps.connectors or ConnectorHub(self.settings)
         self.checkpointer = checkpointer or make_checkpointer(self.settings)
         self.artifacts = make_artifact_store(self.settings)
@@ -538,6 +548,8 @@ class ResearchService:
             job = s.get(ResearchJob, job_id)
             for k, v in fields.items():
                 setattr(job, k, v)
+        if "status" in fields:
+            self.live.updated(job_id, finished=fields["status"] not in ACTIVE)
 
     def _claim(self, job_id: str, from_statuses: tuple[str, ...]) -> bool:
         """Marks a job running before the worker picks it up, so a client polling right after
@@ -561,3 +573,4 @@ class ResearchService:
             job = s.get(ResearchJob, job_id)
             if job is not None:
                 job.cost_usd = (job.cost_usd or 0.0) + event.cost_usd
+        self.live.updated(job_id)

@@ -13,14 +13,15 @@ import hashlib
 import math
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel
 
 from research_agent.config import Settings, get_settings
 from research_agent.logging import get_logger
-from research_agent.resilience import with_retry
+from research_agent.resilience import TransientError, with_retry
 
 log = get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -39,6 +40,15 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-opus-5-5": (4.00, 20.00),
 }
 
+# USD per 1M input tokens OpenAI served from its prompt cache, which it does by itself when long
+# prompts share an opening. Models not listed are metered at the full input price.
+CACHED_PRICES: dict[str, float] = {
+    "gpt-4.1-mini": 0.10,
+    "gpt-4.1": 0.50,
+    "gpt-4o-mini": 0.075,
+    "gpt-4o": 1.25,
+}
+
 
 class BudgetExceeded(RuntimeError):
     pass
@@ -49,22 +59,26 @@ class UsageMeter:
     budget_usd: float | None = None
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0  # the part of input_tokens served from the provider's cache
     cost_usd: float = 0.0
     calls: int = 0
     parents: tuple[UsageMeter, ...] = ()
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def record(self, model: str, input_tokens: int, output_tokens: int) -> None:
+    def record(self, model: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> None:
         price = PRICES.get(model)
         if price is None:
             log.warning("unknown_model_price", model=model)
             price = (0.0, 0.0)
-        cost = (input_tokens * price[0] + output_tokens * price[1]) / 1_000_000
+        fresh = input_tokens - cached_tokens
+        cached_price = CACHED_PRICES.get(model, price[0])
+        cost = (fresh * price[0] + cached_tokens * cached_price + output_tokens * price[1]) / 1_000_000
         chain = (self, *self.parents)
         for m in chain:
             with m._lock:
                 m.input_tokens += input_tokens
                 m.output_tokens += output_tokens
+                m.cached_tokens += cached_tokens
                 m.cost_usd += cost
                 m.calls += 1
         for m in chain:
@@ -92,10 +106,20 @@ class metered:
         _meter.reset(self._token)
 
 
-def _record(model: str, input_tokens: int, output_tokens: int) -> None:
+def _record(model: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> None:
     meter = _meter.get()
     if meter is not None:
-        meter.record(model, input_tokens, output_tokens)
+        meter.record(model, input_tokens, output_tokens, cached_tokens)
+
+
+def _record_openai(model: str, usage: Any) -> None:
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", None) or 0
+    _record(model, usage.prompt_tokens, usage.completion_tokens, cached)
+
+
+# Receives text as it is generated; None first, and again if a dropped connection restarts it.
+OnText = Callable[[str | None], None]
 
 
 class LLM(Protocol):
@@ -103,7 +127,7 @@ class LLM(Protocol):
 
     def structured(self, system: str, user: str, schema: type[T], max_tokens: int = 4000) -> T: ...
 
-    def text(self, system: str, user: str, max_tokens: int = 4000) -> str: ...
+    def text(self, system: str, user: str, max_tokens: int = 4000, on_text: OnText | None = None) -> str: ...
 
 
 class Embedder(Protocol):
@@ -132,25 +156,39 @@ class OpenAILLM:
             )
 
         resp = call()
-        _record(self.model, resp.usage.prompt_tokens, resp.usage.completion_tokens)
+        _record_openai(self.model, resp.usage)
         msg = resp.choices[0].message
         if msg.parsed is None:
             raise ValueError(f"model returned no parsable output (refusal={msg.refusal!r})")
         return msg.parsed
 
-    def text(self, system: str, user: str, max_tokens: int = 4000) -> str:
+    def text(self, system: str, user: str, max_tokens: int = 4000, on_text: OnText | None = None) -> str:
         @self._retry
-        def call():
-            return self.client.chat.completions.create(
+        def call() -> tuple[str, Any]:
+            if on_text:
+                on_text(None)
+            pieces, usage = [], None
+            with self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 max_completion_tokens=max_tokens,
                 temperature=0.3,
-            )
+                stream=True,
+                stream_options={"include_usage": True},
+            ) as stream:
+                for chunk in stream:
+                    usage = chunk.usage or usage
+                    if chunk.choices and (piece := chunk.choices[0].delta.content):
+                        pieces.append(piece)
+                        if on_text:
+                            on_text(piece)
+            if usage is None:  # sent last, so the reply was cut off
+                raise TransientError("the model's reply ended early")
+            return "".join(pieces), usage
 
-        resp = call()
-        _record(self.model, resp.usage.prompt_tokens, resp.usage.completion_tokens)
-        return resp.choices[0].message.content or ""
+        text, usage = call()
+        _record_openai(self.model, usage)
+        return text
 
 
 class AnthropicLLM:
@@ -187,15 +225,21 @@ class AnthropicLLM:
             raise ValueError("model returned no parsable output")
         return resp.parsed_output
 
-    def text(self, system: str, user: str, max_tokens: int = 4000) -> str:
+    def text(self, system: str, user: str, max_tokens: int = 4000, on_text: OnText | None = None) -> str:
         @self._retry
         def call():
-            return self.client.messages.create(
+            if on_text:
+                on_text(None)
+            with self.client.messages.stream(
                 model=self.model,
                 max_tokens=max_tokens + 4000,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-            )
+            ) as stream:
+                for piece in stream.text_stream:
+                    if on_text:
+                        on_text(piece)
+                return stream.get_final_message()
 
         resp = call()
         _record(self.model, resp.usage.input_tokens, resp.usage.output_tokens)

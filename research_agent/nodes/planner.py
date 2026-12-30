@@ -40,7 +40,7 @@ def planner_node(state: ResearchState, deps: Deps) -> dict:
             return {"plan": Plan.model_validate(saved)}
 
     max_q = deps.settings.max_subquestions
-    out = deps.llm.structured(
+    out = deps.llm_for("planner").structured(
         PLANNER_SYSTEM.format(min_q=min(3, max_q), max_q=max_q, today=date.today().isoformat()),
         f"Research question: {state.question}",
         _PlanOut,

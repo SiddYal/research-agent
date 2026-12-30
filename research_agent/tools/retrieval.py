@@ -39,6 +39,13 @@ class HybridRetriever:
         self.store = store
         corpus = [tokenize(f"{c.section} {c.text}") for c in self.chunks]
         self.bm25 = BM25Okapi(corpus) if corpus else None
+        self._vectors: dict[str, list[float]] = {}
+
+    def prepare(self, queries: list[str]) -> None:
+        """Embeds queries about to be searched in one request instead of one each."""
+        todo = [q for q in dict.fromkeys(queries) if q not in self._vectors]
+        if todo and self.chunks:
+            self._vectors.update(zip(todo, self.embedder.embed(todo), strict=True))
 
     def keyword(self, query: str, k: int) -> list[str]:
         if not self.bm25:
@@ -50,8 +57,8 @@ class HybridRetriever:
     def vector(self, query: str, k: int) -> list[str]:
         if not self.chunks:
             return []
-        [q] = self.embedder.embed([query])
-        return [cid for cid, _ in self.store.search(self.job_id, q, k) if cid in self.by_id]
+        self.prepare([query])
+        return [cid for cid, _ in self.store.search(self.job_id, self._vectors[query], k) if cid in self.by_id]
 
     def search(self, query: str, k: int = 20) -> list[Chunk]:
         fused = rrf([self.keyword(query, k), self.vector(query, k)])

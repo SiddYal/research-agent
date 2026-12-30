@@ -56,6 +56,11 @@ The `search` node also asks the user's connectors (PDF uploads, Postgres, Google
 and adds what they return as sources. The agent is itself an MCP server at `/mcp/`. See
 [connectors.md](connectors.md).
 
+## Speed and cost
+
+Independent calls within a step run in parallel, and the page follows a job through server-sent
+events. See [inference.md](inference.md).
+
 ## Follow-up questions
 
 `POST /research/{id}/followup` re-enters the finished job's checkpoint thread from `START`, which routes

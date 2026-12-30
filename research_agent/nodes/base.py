@@ -7,7 +7,7 @@ from functools import wraps
 
 from langgraph.errors import GraphBubbleUp
 
-from research_agent.config import Settings, get_settings
+from research_agent.config import Role, Settings, get_settings
 from research_agent.connectors.hub import ConnectorHub
 from research_agent.db.vectors import VectorStore
 from research_agent.llm import LLM, Embedder, metered
@@ -34,6 +34,12 @@ class Deps:
     snapshots: SnapshotStore | None = None  # set when the web (and plans) are recorded or replayed
     connectors: ConnectorHub | None = None  # users' own documents and data
     judge_llm: LLM | None = None  # the hallucination judge; None = the writer's model
+    routes: dict[Role, LLM] = field(default_factory=dict)  # steps that use a different model
+    # The report as it is written, piece by piece; None when a new draft starts.
+    on_draft: Callable[[str, str | None], None] = lambda job_id, text: None
+
+    def llm_for(self, role: Role) -> LLM:
+        return self.routes.get(role, self.llm)
 
 
 def _now() -> datetime:
@@ -92,6 +98,8 @@ def traced(name: str):
                 job_id=state.job_id,
                 duration_ms=event.duration_ms,
                 cost_usd=round(meter.cost_usd, 5),
+                input_tokens=meter.input_tokens,
+                cached_tokens=meter.cached_tokens,
             )
             update["timeline"] = state.timeline + [event]
             update["cost_usd"] = state.cost_usd + meter.cost_usd

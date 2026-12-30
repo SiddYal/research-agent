@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from functools import partial
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -229,10 +230,10 @@ def revise_report(state: ResearchState, deps: Deps) -> dict:
             f"NEW verified claims:\n{format_claims(new)}"
         )
         system = REVISE_SYSTEM.format(today=date.today().isoformat())
-        out = deps.llm.structured(system, user, _Revision, max_tokens=4000)
+        out = deps.llm_for("writer").structured(system, user, _Revision, max_tokens=4000)
         if not apply_edits(body, out.edits)[1]:
             log.warning("revision_no_change", new_claims=len(new))
-            out = deps.llm.structured(
+            out = deps.llm_for("writer").structured(
                 system,
                 f"{user}\n\nYour edits didn't change the report. Work the NEW claims into it: "
                 '"append" them to the most relevant section, or "insert" a new one.',
@@ -247,7 +248,7 @@ def revise_report(state: ResearchState, deps: Deps) -> dict:
             log.warning("revision_dropped_citations", sections=lost)
             problems = "; ".join(f'"{h}" no longer cites {", ".join(ids)}' for h, ids in lost.items())
             kept = [e.heading or e.section for e in edits if not _is_replace_of(e, lost)]
-            retry = deps.llm.structured(
+            retry = deps.llm_for("writer").structured(
                 system,
                 f"{user}\n\nYour edit to these sections removed existing content: {problems}. "
                 'Return a "replace" edit for each of them only: the section\'s existing content, every fact '
@@ -313,5 +314,7 @@ def writer_node(state: ResearchState, deps: Deps) -> dict:
         )
         if state.reflect_feedback:  # a reflection round: redraft, fixing what the last draft got wrong
             user += "\n\n" + REVISION_FEEDBACK + "\n".join(f"- {f}" for f in state.reflect_feedback)
-        body = deps.llm.text(WRITER_SYSTEM.format(today=date.today().isoformat()), user, max_tokens=4000).strip()
+        system = WRITER_SYSTEM.format(today=date.today().isoformat())
+        show = partial(deps.on_draft, state.job_id)
+        body = deps.llm_for("writer").text(system, user, max_tokens=4000, on_text=show).strip()
     return {"report": f"{body}\n\n{appendix(state, body)}\n", "reflect_feedback": [], "active": []}

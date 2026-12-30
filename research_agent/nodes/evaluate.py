@@ -10,5 +10,5 @@ from research_agent.state import ResearchState
 def evaluate_node(state: ResearchState, deps: Deps) -> dict:
     # Totals (cost, latency) are finalized by the service once this node's own
     # timeline event exists; see evaluation.finalize_totals.
-    ev = evaluate(state, deps.judge_llm or deps.llm)
+    ev = evaluate(state, deps.judge_llm or deps.llm_for("writer"))
     return {"evaluation": ev, **track_best(state, ev)}

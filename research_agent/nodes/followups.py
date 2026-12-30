@@ -57,7 +57,7 @@ def _with_followup(state: ResearchState, **changes) -> list:
 def followup_planner_node(state: ResearchState, deps: Deps) -> dict:
     fu = state.require_followup()
     max_q = deps.settings.followup_max_subquestions
-    out = deps.llm.structured(
+    out = deps.llm_for("planner").structured(
         FOLLOWUP_SYSTEM.format(max_q=max_q, today=date.today().isoformat()),
         f"Original research question: {state.question}\n"
         f"Report sections: {'; '.join(section_titles(state.report or ''))}\n"
