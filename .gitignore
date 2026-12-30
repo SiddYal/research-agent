@@ -16,7 +16,6 @@ __pycache__/
 node_modules/
 
 # Benchmark: local job database, reports and recorded web pages (large, regenerable)
-bench/bench.db
-bench/bench.checkpoints.db
+bench/*.db*
 bench/reports/
 bench/snapshots/
