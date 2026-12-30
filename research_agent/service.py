@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import structlog
 from langgraph.types import Command
-from sqlalchemy import CursorResult, func, select, update
+from sqlalchemy import CursorResult, func, or_, select, update
 
 from research_agent.config import Settings, get_settings
 from research_agent.db import ResearchJob, TimelineRecord, session_scope
@@ -107,7 +107,12 @@ class ResearchService:
     # ------------------------------------------------------------ public API
 
     def create_job(
-        self, question: str, auto_approve: bool = False, client_ip: str | None = None, model: str | None = None
+        self,
+        question: str,
+        auto_approve: bool = False,
+        client_ip: str | None = None,
+        model: str | None = None,
+        user_id: int | None = None,
     ) -> str:
         model = model or self.default_model
         if model not in {m.id for m in self.models}:
@@ -122,6 +127,7 @@ class ResearchService:
                     model=model,
                     auto_approve=auto_approve,
                     client_ip=client_ip,
+                    user_id=user_id,
                 )
             )
         log.info("job_created", job_id=job_id, model=model)
@@ -187,15 +193,21 @@ class ResearchService:
             self.submit(job_id)
         return ids
 
-    def spent_today(self) -> float:
+    def spent_today(self, user_id: int | None = None) -> float:
+        """Today's spend, from the per-step cost records (so a follow-up on an older job counts
+        today), plus the per-job budget reserved for every job still running. With user_id,
+        only that user's jobs."""
+        spent_q = (
+            select(func.coalesce(func.sum(TimelineRecord.cost_usd), 0.0))
+            .join(ResearchJob, ResearchJob.id == TimelineRecord.job_id)
+            .where(TimelineRecord.started_at >= _start_of_day())
+        )
+        active_q = select(func.count()).select_from(ResearchJob).where(ResearchJob.status.in_(ACTIVE))
+        if user_id is not None:
+            spent_q = spent_q.where(ResearchJob.user_id == user_id)
+            active_q = active_q.where(ResearchJob.user_id == user_id)
         with session_scope() as s:
-            spent = s.scalar(
-                select(func.coalesce(func.sum(ResearchJob.cost_usd), 0.0)).where(
-                    ResearchJob.created_at >= _start_of_day()
-                )
-            )
-            active = s.scalar(select(func.count()).where(ResearchJob.status.in_(ACTIVE)))
-        # Reserve the per-job budget for jobs still running.
+            spent, active = s.scalar(spent_q), s.scalar(active_q)
         return float(spent or 0.0) + (active or 0) * self.settings.max_job_cost_usd
 
     def get_job_row(self, job_id: str) -> ResearchJob:
@@ -247,9 +259,15 @@ class ResearchService:
         versions = (job.result or {}).get("versions", []) + [job.report]
         return versions[version - 1] if 1 <= version <= len(versions) else None
 
-    def list_jobs(self, limit: int = 20) -> list[dict]:
+    def list_jobs(self, limit: int = 20, user_id: int | None = None, include_unowned: bool = False) -> list[dict]:
+        """Most recent first. With user_id, only that user's jobs (plus jobs with no owner when
+        include_unowned); without, everyone's (the CLI)."""
+        q = select(ResearchJob).order_by(ResearchJob.created_at.desc()).limit(limit)
+        if user_id is not None:
+            owned = ResearchJob.user_id == user_id
+            q = q.where(or_(owned, ResearchJob.user_id.is_(None)) if include_unowned else owned)
         with session_scope() as s:
-            rows = s.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc()).limit(limit)).all()
+            rows = s.scalars(q).all()
             return [
                 {
                     "job_id": r.id,

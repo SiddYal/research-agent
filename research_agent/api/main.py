@@ -1,31 +1,43 @@
 """HTTP API.
 
 GET  /models                   models the server can use
+GET  /examples                 public example reports (no sign-in)
+GET  /examples/{slug}          one example report with its scores
 POST /research                 submit a question            -> 202 {job_id, status}
-GET  /research                 recent jobs
+GET  /research                 your recent jobs
 GET  /research/{id}            status, plan, timeline, metrics
 POST /research/{id}/approve    approve / edit / reject the plan
 POST /research/{id}/resume     retry a failed job from its last checkpoint
 POST /research/{id}/followup   research a follow-up question and edit the report
 GET  /research/{id}/report     the report (Markdown, or JSON with sources & claims)
 GET  /health
+
+Every /research route needs a signed-in user (see api/auth.py) and only ever sees that user's
+jobs: someone else's job id gets 404, the same as one that doesn't exist.
 """
 
 from __future__ import annotations
 
+import json
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlparse
 
 import structlog
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
+from starlette.middleware.sessions import SessionMiddleware
 
 from research_agent import __version__
+from research_agent.api.auth import AuthUser, current_user
+from research_agent.api.auth import router as auth_router
 from research_agent.config import get_settings
 from research_agent.db import init_db
 from research_agent.logging import configure_logging, get_logger
@@ -33,13 +45,28 @@ from research_agent.service import InvalidJobState, JobNotFound, ResearchService
 
 log = get_logger(__name__)
 settings = get_settings()
-limiter = Limiter(key_func=get_remote_address)
 STATIC = Path(__file__).parent / "static"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+
+def rate_limit_key(request: Request) -> str:
+    """Signed-in users are limited per account; everyone else per IP."""
+    user_id = request.session.get("user_id") if "session" in request.scope else None
+    return f"user:{user_id}" if user_id is not None else get_remote_address(request)
+
+
+limiter = Limiter(key_func=rate_limit_key)
+CurrentUser = Annotated[AuthUser, Depends(current_user)]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging(settings.log_level, settings.log_json)
+    if settings.resolved_auth_mode == "github" and not (settings.github_client_id and settings.github_client_secret):
+        # Refuse to start rather than run a hosted server with sign-in silently broken.
+        raise RuntimeError("AUTH_MODE=github needs GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET")
+    if settings.resolved_auth_mode == "github" and not settings.session_secret:
+        log.warning("session_secret_unset", note="sessions end whenever the server restarts")
     init_db()
     if getattr(app.state, "service", None) is None:  # tests inject one with fake deps
         app.state.service = ResearchService(settings)
@@ -57,6 +84,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Autonomous Research Agent", version=__version__, lifespan=lifespan)
 app.state.limiter = limiter
+app.include_router(auth_router)
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -80,6 +108,33 @@ async def request_context(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def reject_cross_site_writes(request: Request, call_next):
+    """CSRF defense in depth. The session cookie is SameSite=Lax, so browsers don't send it on
+    cross-site POSTs; on top of that, a write must come from this site's own pages (Origin, when
+    sent, names this host) and API writes must be JSON, which a plain HTML form can't send."""
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        if origin and urlparse(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+        content_type = request.headers.get("content-type", "")
+        if request.url.path.startswith("/research") and not content_type.startswith("application/json"):
+            return JSONResponse({"detail": "send JSON (Content-Type: application/json)"}, status_code=415)
+    return await call_next(request)
+
+
+# Outermost, so every route and the rate limiter can read the session. The cookie holds only
+# the user id, signed; Lax keeps it off cross-site POSTs; https_only when served over HTTPS.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret or secrets.token_urlsafe(32),
+    session_cookie="ra_session",
+    max_age=14 * 24 * 3600,
+    same_site="lax",
+    https_only=settings.secure_cookies,
+)
+
+
 def service(request: Request) -> ResearchService:
     return request.app.state.service
 
@@ -99,22 +154,33 @@ class ApprovalRequest(BaseModel):
     plan: dict | None = Field(default=None, description="Optionally, an edited plan to use instead")
 
 
-def _job_or_404(svc: ResearchService, job_id: str) -> dict:
+def _job_or_404(svc: ResearchService, job_id: str, user: AuthUser) -> dict:
+    """The job, if it's this user's. Someone else's job gets the same 404 as a missing one, so
+    job ids reveal nothing. Checked before anything reads the job's saved workflow state."""
     try:
-        return svc.get_job(job_id)
+        if user.owns(svc.get_job_row(job_id).user_id):
+            return svc.get_job(job_id)
     except JobNotFound:
-        raise HTTPException(404, "job not found") from None
+        pass
+    raise HTTPException(404, "job not found")
+
+
+def _check_spend(svc: ResearchService, user: AuthUser) -> None:
+    if svc.spent_today() >= settings.daily_cost_cap_usd:
+        raise HTTPException(429, "the demo's daily spend cap has been reached; please try again tomorrow")
+    if not user.local and svc.spent_today(user.id) >= settings.user_daily_cost_cap_usd:
+        cap = settings.user_daily_cost_cap_usd
+        raise HTTPException(429, f"you've reached your daily limit of ${cap:.2f}; please try again tomorrow")
 
 
 @app.post("/research", status_code=202)
 @limiter.limit(settings.rate_limit)
-def submit_research(request: Request, body: ResearchRequest):
+def submit_research(request: Request, body: ResearchRequest, user: CurrentUser):
     svc = service(request)
     if body.model is not None and body.model not in {m.id for m in svc.models}:
         raise HTTPException(422, f"unknown model {body.model!r}; see GET /models")
-    if svc.spent_today() >= settings.daily_cost_cap_usd:
-        raise HTTPException(429, "the demo's daily spend cap has been reached; please try again tomorrow")
-    job_id = svc.create_job(body.question, body.auto_approve, get_remote_address(request), body.model)
+    _check_spend(svc, user)
+    job_id = svc.create_job(body.question, body.auto_approve, get_remote_address(request), body.model, user.id)
     svc.submit(job_id)
     return {"job_id": job_id, "status": "queued"}
 
@@ -128,20 +194,20 @@ def list_models(request: Request):
 
 
 @app.get("/research")
-def list_research(request: Request, limit: int = 20):
-    return service(request).list_jobs(min(limit, 100))
+def list_research(request: Request, user: CurrentUser, limit: int = 20):
+    return service(request).list_jobs(min(limit, 100), user_id=user.id, include_unowned=user.local)
 
 
 @app.get("/research/{job_id}")
-def get_research(request: Request, job_id: str):
-    return _job_or_404(service(request), job_id)
+def get_research(request: Request, job_id: str, user: CurrentUser):
+    return _job_or_404(service(request), job_id, user)
 
 
 @app.post("/research/{job_id}/approve", status_code=202)
 @limiter.limit("20/minute")
-def approve_research(request: Request, job_id: str, body: ApprovalRequest):
+def approve_research(request: Request, job_id: str, body: ApprovalRequest, user: CurrentUser):
     svc = service(request)
-    _job_or_404(svc, job_id)
+    _job_or_404(svc, job_id, user)
     try:
         svc.approve(job_id, body.approved, body.plan)
     except InvalidJobState as e:
@@ -151,11 +217,10 @@ def approve_research(request: Request, job_id: str, body: ApprovalRequest):
 
 @app.post("/research/{job_id}/resume", status_code=202)
 @limiter.limit("10/minute")
-def resume_research(request: Request, job_id: str):
+def resume_research(request: Request, job_id: str, user: CurrentUser):
     svc = service(request)
-    _job_or_404(svc, job_id)
-    if svc.spent_today() >= settings.daily_cost_cap_usd:
-        raise HTTPException(429, "the demo's daily spend cap has been reached")
+    _job_or_404(svc, job_id, user)
+    _check_spend(svc, user)
     try:
         svc.resume(job_id)
     except InvalidJobState as e:
@@ -165,11 +230,10 @@ def resume_research(request: Request, job_id: str):
 
 @app.post("/research/{job_id}/followup", status_code=202)
 @limiter.limit(settings.rate_limit)
-def ask_followup(request: Request, job_id: str, body: FollowUpRequest):
+def ask_followup(request: Request, job_id: str, body: FollowUpRequest, user: CurrentUser):
     svc = service(request)
-    _job_or_404(svc, job_id)
-    if svc.spent_today() >= settings.daily_cost_cap_usd:
-        raise HTTPException(429, "the demo's daily spend cap has been reached; please try again tomorrow")
+    _job_or_404(svc, job_id, user)
+    _check_spend(svc, user)
     try:
         svc.ask(job_id, body.question)
     except InvalidJobState as e:
@@ -178,10 +242,16 @@ def ask_followup(request: Request, job_id: str, body: FollowUpRequest):
 
 
 @app.get("/research/{job_id}/report")
-def get_report(request: Request, job_id: str, format: str = "md", version: int | None = None):
+def get_report(
+    request: Request,
+    job_id: str,
+    user: CurrentUser,
+    format: str = "md",
+    version: int | None = None,
+):
     """`version` picks an earlier report (1 = the original, before any follow-ups)."""
     svc = service(request)
-    _job_or_404(svc, job_id)
+    _job_or_404(svc, job_id, user)
     job = svc.get_job_row(job_id)
     if job.report is None:
         raise HTTPException(409, f"report not ready (status: {job.status})")
@@ -194,6 +264,41 @@ def get_report(request: Request, job_id: str, format: str = "md", version: int |
     return PlainTextResponse(report, media_type="text/markdown; charset=utf-8")
 
 
+def _examples() -> dict[str, Path]:
+    """The checked-in example reports, by slug; the slug must be one of these (no path tricks)."""
+    return {p.name.removesuffix(".md"): p for p in sorted(EXAMPLES.glob("*.md"))}
+
+
+def _example_metrics(path: Path) -> dict:
+    metrics = path.with_name(path.name.removesuffix(".md") + ".metrics.json")
+    return json.loads(metrics.read_text(encoding="utf-8")) if metrics.exists() else {}
+
+
+@app.get("/examples")
+def list_examples():
+    out = []
+    for slug, path in _examples().items():
+        m = _example_metrics(path)
+        out.append({"slug": slug, "question": m.get("question") or slug, "evaluation": m.get("evaluation")})
+    return out
+
+
+@app.get("/examples/{slug}")
+def get_example(slug: str):
+    path = _examples().get(slug)
+    if path is None:
+        raise HTTPException(404, "no such example")
+    m = _example_metrics(path)
+    return {
+        "slug": slug,
+        "question": m.get("question") or slug,
+        "model": m.get("model"),
+        "cost_usd": m.get("cost_usd"),
+        "evaluation": m.get("evaluation"),
+        "report": path.read_text(encoding="utf-8"),
+    }
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "version": __version__}
@@ -201,4 +306,5 @@ def health():
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC / "index.html")
+    # Revalidate on every load, so a browser never keeps showing the page from before an update.
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})

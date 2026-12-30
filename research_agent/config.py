@@ -60,9 +60,20 @@ class Settings(BaseSettings):
 
     # Guardrails for the public API
     rate_limit: str = "5/minute"
-    daily_cost_cap_usd: float = 2.00
+    daily_cost_cap_usd: float = 2.00  # all users together
+    user_daily_cost_cap_usd: float = 0.50  # each signed-in user
     max_job_cost_usd: float = 0.50
     worker_threads: int = 2
+
+    # Sign-in. "github": GitHub OAuth, each user sees only their own jobs (required when
+    # hosted). "local": no sign-in; every request is one built-in local user, which also
+    # owns jobs from before sign-in existed. Unset: github if a client id is set, else local.
+    auth_mode: Literal["github", "local"] | None = None
+    github_client_id: str | None = None
+    github_client_secret: str | None = None
+    session_secret: str | None = None  # signs the session cookie; random per process if unset
+    allowed_github_users: str | None = None  # comma-separated logins; unset = anyone
+    secure_cookies: bool = False  # set true behind HTTPS so the cookie is never sent over plain HTTP
 
     log_level: str = "INFO"
     log_json: bool = False
@@ -78,10 +89,28 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg://" + url.removeprefix(prefix)
         return url
 
-    @field_validator("reports_bucket", mode="after")
+    @field_validator(
+        "reports_bucket",
+        "auth_mode",
+        "github_client_id",
+        "github_client_secret",
+        "session_secret",
+        "allowed_github_users",
+        mode="before",
+    )
     @classmethod
-    def _blank_is_none(cls, v: str | None) -> str | None:
+    def _blank_is_none(cls, v):
         return v or None
+
+    @property
+    def resolved_auth_mode(self) -> Literal["github", "local"]:
+        return self.auth_mode or ("github" if self.github_client_id else "local")
+
+    @property
+    def allowed_logins(self) -> set[str] | None:
+        if not self.allowed_github_users:
+            return None
+        return {u.strip().lower() for u in self.allowed_github_users.split(",") if u.strip()}
 
     @property
     def migration_url(self) -> str:

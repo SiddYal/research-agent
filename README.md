@@ -88,13 +88,16 @@ docker compose up --build
 | Method | Path | |
 |---|---|---|
 | `GET` | `/models` | AI models the server can use (a provider appears once its API key is set) |
+| `GET` | `/examples`, `/examples/{slug}` | the checked-in example reports, public |
+| `GET` | `/me` | who is signed in (`auth_mode`, `user`) |
+| `GET`/`POST` | `/auth/login`, `/auth/logout` | sign in with GitHub, sign out |
 | `POST` | `/research` | `{"question": "...", "model": "openai/gpt-4.1-mini", "auto_approve": false}` → `202 {job_id}` |
 | `GET` | `/research/{id}` | status, plan, per-node timeline, metrics, cost |
 | `POST` | `/research/{id}/approve` | `{"approved": true, "plan": <optional edited plan>}` |
 | `POST` | `/research/{id}/resume` | retry a failed job from its last checkpoint |
 | `POST` | `/research/{id}/followup` | `{"question": "..."}` on a completed job: research it and edit the report |
 | `GET` | `/research/{id}/report` | Markdown; `?format=json` adds sources, claims and verdicts; `?version=1` is the original |
-| `GET` | `/research` | recent jobs |
+| `GET` | `/research` | your recent jobs |
 
 Job states: `queued → running → awaiting_approval → running → completed`, or `failed` /
 `rejected`. A follow-up takes a completed job through `running` (and `awaiting_approval`) again. Every response carries an `x-request-id` header that also appears on every log line.
@@ -189,7 +192,12 @@ for the full list.
 | `RERANKER` | `llm` | `llm` or `none` |
 | `RATE_LIMIT` | `5/minute` | per IP, on `POST /research` |
 | `MAX_JOB_COST_USD` | 0.50 | a job stops if it spends more |
-| `DAILY_COST_CAP_USD` | 2.00 | new jobs are refused beyond this |
+| `DAILY_COST_CAP_USD` | 2.00 | new jobs are refused beyond this, all users together |
+| `USER_DAILY_COST_CAP_USD` | 0.50 | the same, per signed-in user |
+| `AUTH_MODE` | auto | `github` (sign-in; set it when hosted) or `local` (no sign-in); auto picks `github` when `GITHUB_CLIENT_ID` is set |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | – | GitHub OAuth app; callback `<base url>/auth/callback` |
+| `SESSION_SECRET` | random | signs the session cookie; set it so sessions survive restarts |
+| `ALLOWED_GITHUB_USERS` | – | optional comma-separated logins allowed to run research |
 
 ## Tests
 
@@ -227,10 +235,23 @@ variables. Railway works the same way.
 
 ## Security posture
 
-This is a portfolio demo, not a hardened service. There is **no authentication**. Abuse is
-bounded by per-IP rate limiting, a per-job spend limit and a hard daily spend cap. Scraped content
-is treated as untrusted (sanitized, delimited, never shown to the writer), and the web UI sanitizes
-rendered Markdown. It isn't built for production traffic or sensitive questions.
+- **Sign-in** is GitHub OAuth (no passwords stored). The session is a signed, `HttpOnly`,
+  `SameSite=Lax` cookie holding only the user id (`Secure` when hosted); every login starts a
+  fresh session. An optional allowlist limits who can run research.
+- **Isolation:** every `/research` route needs a signed-in user and only reaches that user's
+  jobs. Someone else's job id gets the same `404` as a missing one, checked before anything reads
+  the job's saved state; tests try every route as a second user. Jobs from before sign-in have no
+  owner and are unreachable when hosted.
+- **CSRF:** besides `SameSite=Lax`, writes are refused when the `Origin` is another site, and
+  `/research` writes must be JSON, which a plain HTML form can't send.
+- **Spend:** rate limits per user (per IP when signed out), a per-job budget, and daily caps per
+  user and for everyone together.
+- **Untrusted content:** scraped pages are sanitized, delimited and never shown to the writer, and
+  the web UI sanitizes rendered Markdown.
+
+Without `GITHUB_CLIENT_ID` the app runs in **local mode**: no sign-in, one local user. That's for
+running it on your own machine; a hosted deployment sets `AUTH_MODE=github`, and the server
+refuses to start if the GitHub credentials are missing.
 
 ## Roadmap
 

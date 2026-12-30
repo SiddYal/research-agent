@@ -13,6 +13,7 @@ RUN pip install -r requirements.txt
 COPY alembic.ini .
 COPY alembic ./alembic
 COPY research_agent ./research_agent
+COPY examples ./examples
 
 RUN useradd --create-home app && mkdir -p /app/data/reports && chown -R app /app/data
 USER app

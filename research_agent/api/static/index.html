@@ -49,6 +49,10 @@
   button.plain { background: transparent; border-color: var(--line); color: var(--text); font-weight: 500; }
   button.danger { background: transparent; border-color: var(--bad); color: var(--bad); }
   button:disabled { opacity: .5; cursor: default; }
+  a.btn { display: inline-block; font-weight: 600; border: 1px solid var(--accent); background: var(--accent);
+          color: var(--on-accent); border-radius: 8px; padding: 8px 16px; text-decoration: none; }
+  .bar .who { color: var(--muted); font-size: .9rem; }
+  .bar a.btn, .bar button { padding: 6px 12px; font-size: .9rem; }
   .check { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: .92rem; }
   .hint { color: var(--muted); font-size: .85rem; margin: 6px 0 0; }
   .error { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 10px 12px;
@@ -123,12 +127,25 @@
 </style>
 </head>
 <body>
-<header><div class="bar"><h1>Research Agent</h1><span class="tag">— plans, searches, verifies, and writes a cited report</span></div></header>
+<header><div class="bar"><h1>Research Agent</h1><span class="tag">— plans, searches, verifies, and writes a cited report</span>
+  <span class="spacer"></span><span class="who hidden" id="who"></span>
+  <a class="btn hidden" id="login" href="/auth/login">Sign in with GitHub</a>
+  <button class="plain hidden" id="logout">Sign out</button>
+</div></header>
 
 <div class="layout">
 <main>
+  <!-- 0. Signed out -->
+  <section class="panel hidden" id="signin">
+    <h2>Run your own research</h2>
+    <p class="hint" style="margin:0">Sign in with GitHub to ask your own questions. Your research is private to
+      your account. Until then, open one of the example reports to see what the agent produces.</p>
+    <div class="row"><a class="btn" href="/auth/login">Sign in with GitHub</a></div>
+    <div id="login-error" class="error hidden"></div>
+  </section>
+
   <!-- 1. Ask -->
-  <section class="panel" id="ask">
+  <section class="panel hidden" id="ask">
     <div class="grid2">
       <div>
         <label class="field" for="model">AI model</label>
@@ -178,7 +195,7 @@
   <!-- 4. Report -->
   <section class="panel hidden" id="result">
     <div class="row" style="margin:0 0 16px">
-      <h2 style="margin:0;font-size:1rem">Report</h2>
+      <h2 style="margin:0;font-size:1rem" id="result-title">Report</h2>
       <span class="spacer"></span>
       <button id="copy" class="plain">Copy Markdown</button>
       <button id="download" class="plain">Download .md</button>
@@ -211,13 +228,17 @@
 </main>
 
 <aside>
-  <section class="panel">
-    <h2>Recent research</h2>
+  <section class="panel hidden" id="recent-panel">
+    <h2>Your recent research</h2>
     <ul class="recent" id="recent"><li class="empty">Nothing yet.</li></ul>
+  </section>
+  <section class="panel">
+    <h2>Example reports</h2>
+    <ul class="recent" id="examples"><li class="empty">Loading…</li></ul>
   </section>
 </aside>
 </div>
-<footer>Rate-limited, with a daily spending cap. No sign-in, so don't submit anything sensitive.</footer>
+<footer>Research is private to your account. Rate-limited, with daily spending caps.</footer>
 
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -245,16 +266,53 @@ const STATUS = { queued: "Queued", running: "Researching", awaiting_approval: "N
 
 let jobId = new URLSearchParams(location.search).get("job");
 let timer = null, planFor = null, reportFor = null, reportMd = "", plan = null, lastStatus = null, lastJob = null;
+let me = { auth_mode: "local", user: null };  // from GET /me
+const signedIn = () => !!me.user;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
   const isJson = r.headers.get("content-type")?.includes("json");
   const body = isJson ? await r.json() : await r.text();
+  if (r.status === 401 && me.user) { me.user = null; applyAuth(); }
   if (!r.ok) {
     const d = body && body.detail;
     throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : r.statusText);
   }
   return body;
+}
+
+// ---------------------------------------------------------------- sign-in
+const LOGIN_ERRORS = {
+  failed: "Signing in with GitHub didn't finish. Please try again.",
+  not_allowed: "Running research is limited to invited GitHub accounts for now. The example reports are open to everyone.",
+};
+
+async function loadMe() {
+  try { me = await api("/me"); } catch { me = { auth_mode: "github", user: null }; }
+  applyAuth();
+}
+
+function applyAuth() {
+  const github = me.auth_mode === "github";
+  show("ask", signedIn());
+  show("signin", !signedIn());
+  show("recent-panel", signedIn());
+  show("new", signedIn());
+  show("login", github && !signedIn());
+  show("logout", github && signedIn());
+  $("who").textContent = !me.user ? "" : me.user.local ? "Local mode" : `Signed in as ${me.user.login}`;
+  show("who", signedIn());
+}
+
+$("logout").onclick = async () => {
+  try { await api("/auth/logout", { method: "POST" }); } catch {}
+  location.href = location.pathname;
+};
+
+const loginError = new URLSearchParams(location.search).get("login_error");
+if (loginError) {
+  showError("login-error", LOGIN_ERRORS[loginError] || LOGIN_ERRORS.failed);
+  history.replaceState(null, "", location.pathname);
 }
 
 // ---------------------------------------------------------------- ask
@@ -290,6 +348,7 @@ function openJob(id) {
   jobId = id;
   history.replaceState(null, "", id ? `?job=${id}` : location.pathname);
   planFor = reportFor = null;
+  $("result-title").textContent = "Report";
   ["plan", "result", "followups"].forEach((s) => show(s, false));
   poll();
   loadRecent();
@@ -460,7 +519,16 @@ async function showVersion(job, v) {
   $("version").value = v;
   $("version-note").textContent = current ? "" : "An earlier version. The scores are for the current one.";
   show("scores", current);
-  const ev = job.evaluation || {};
+  drawReport(job.evaluation, job.cost_usd, reportMd);
+  // Mark the sections the latest follow-up changed.
+  const fu = current && job.followups?.findLast((f) => f.version === job.version);
+  if (fu) $("report").querySelectorAll("h2").forEach((h) => {
+    if (fu.changed_sections.includes(h.textContent.trim())) h.append(el("span", { className: "updated", textContent: "Updated" }));
+  });
+}
+
+function drawReport(evaluation, costUsd, markdown) {
+  const ev = evaluation || {};
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
   const scores = [
     [pct(ev.citation_coverage), "sentences cited"],
@@ -468,19 +536,43 @@ async function showVersion(job, v) {
     [ev.claims_contradicted ?? 0, "claims contradicted"],
     [ev.cited_sources ?? 0, `sources cited (${ev.unique_domains ?? 0} sites)`],
     [pct(ev.hallucination_risk), "unsupported sentences"],
-    [`${Math.round(ev.latency_s || 0)}s · $${job.cost_usd.toFixed(3)}`, "time · cost"],
+    [`${Math.round(ev.latency_s || 0)}s · $${(costUsd ?? 0).toFixed(3)}`, "time · cost"],
   ];
   $("scores").replaceChildren(...scores.map(([v, k]) =>
     el("div", { className: "score" }, el("b", { textContent: v }), el("span", { textContent: k }))));
-  $("report").innerHTML = DOMPurify.sanitize(marked.parse(linkCitations(reportMd)));
+  $("report").innerHTML = DOMPurify.sanitize(marked.parse(linkCitations(markdown)));
   // References open in a new tab; in-page citation links jump to them.
   $("report").querySelectorAll("a[href^='http']").forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
   $("report").querySelectorAll("span[id^='ref-']").forEach((s) => { s.parentElement.id = s.id; s.remove(); });
-  // Mark the sections the latest follow-up changed.
-  const fu = current && job.followups?.findLast((f) => f.version === job.version);
-  if (fu) $("report").querySelectorAll("h2").forEach((h) => {
-    if (fu.changed_sections.includes(h.textContent.trim())) h.append(el("span", { className: "updated", textContent: "Updated" }));
-  });
+}
+
+// ---------------------------------------------------------------- examples
+async function loadExamples() {
+  let examples;
+  try { examples = await api("/examples"); } catch { examples = []; }
+  if (!examples.length) return $("examples").replaceChildren(el("li", { className: "empty", textContent: "None yet." }));
+  $("examples").replaceChildren(...examples.map((x) => {
+    const pct = Math.round((x.evaluation?.citation_coverage || 0) * 100);
+    const a = el("a", { href: `?example=${x.slug}` }, el("div", { className: "rq", textContent: x.question }),
+      el("div", { className: "meta" }, el("span", { className: "chip completed", textContent: `${pct}% cited` })));
+    a.onclick = (e) => { e.preventDefault(); openExample(x.slug); };
+    return el("li", {}, a);
+  }));
+}
+
+async function openExample(slug) {
+  openJob(null);
+  history.replaceState(null, "", `?example=${slug}`);
+  let x;
+  try { x = await api(`/examples/${encodeURIComponent(slug)}`); } catch { return; }
+  reportMd = x.report;
+  $("job-q").textContent = x.question;  // names the download
+  $("result-title").textContent = "Example report";
+  show("version-bar", false);
+  show("scores", true);
+  drawReport(x.evaluation, x.cost_usd, x.report);
+  show("result");
+  $("result").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ---------------------------------------------------------------- follow-ups
@@ -553,8 +645,12 @@ async function loadRecent() {
 }
 
 loadModels();
-loadRecent();
-poll();
+loadExamples();
+loadMe().then(() => {
+  const example = new URLSearchParams(location.search).get("example");
+  if (example) return openExample(example);
+  if (signedIn()) { loadRecent(); poll(); }
+});
 </script>
 </body>
 </html>

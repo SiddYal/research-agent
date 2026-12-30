@@ -314,15 +314,34 @@ def test_storage_outage_does_not_fail_the_job(svc):
     assert svc.get_job(job_id)["artifacts"] == {} and svc.get_job_row(job_id).report
 
 
+def _spend(svc, job_id, usd, when=None):
+    """Records spend the way the app does: one finished step with its cost."""
+    from datetime import UTC, datetime
+
+    from research_agent.state import TimelineEvent
+
+    t = when or datetime.now(UTC)
+    svc._record_event(
+        job_id, TimelineEvent(node="writer", started_at=t, ended_at=t, duration_ms=1, success=True, cost_usd=usd)
+    )
+
+
 def test_spent_today_counts_cost_and_reserves_active_jobs(svc, settings):
+    from datetime import UTC, datetime, timedelta
+
     from research_agent.db import ResearchJob, session_scope
 
     baseline = svc.spent_today()
     done, active = svc.create_job("finished question here"), svc.create_job("running question here")
+    old = svc.create_job("a job from yesterday, followed up today")
+    _spend(svc, done, 0.25)
+    _spend(svc, old, 0.40, when=datetime.now(UTC) - timedelta(days=1))  # yesterday's spend: not counted
+    _spend(svc, old, 0.05)  # a follow-up today on an older job: counted
     with session_scope() as s:
-        s.get(ResearchJob, done).cost_usd, s.get(ResearchJob, done).status = 0.25, "completed"
+        s.get(ResearchJob, done).status = "completed"
+        s.get(ResearchJob, old).status = "completed"
         s.get(ResearchJob, active).status = "running"
-    assert svc.spent_today() == pytest.approx(baseline + 0.25 + settings.max_job_cost_usd)
+    assert svc.spent_today() == pytest.approx(baseline + 0.25 + 0.05 + settings.max_job_cost_usd)
     with session_scope() as s:
         s.get(ResearchJob, active).status = "failed"
 
