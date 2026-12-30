@@ -41,6 +41,14 @@ services:
         value: "true"
       - key: ALLOWED_GITHUB_USERS
         sync: false
+      # Connectors. VAULT_KEY is a Fernet key (see .env.example): changing it disconnects everyone.
+      # The Google client's redirect URI is https://<service>.onrender.com/connectors/gdrive/callback.
+      - key: VAULT_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
       - key: USER_DAILY_COST_CAP_USD
         value: "0.50"
       - key: DAILY_COST_CAP_USD

@@ -8,6 +8,7 @@ from functools import wraps
 from langgraph.errors import GraphBubbleUp
 
 from research_agent.config import Settings, get_settings
+from research_agent.connectors.hub import ConnectorHub
 from research_agent.db.vectors import VectorStore
 from research_agent.llm import LLM, Embedder, metered
 from research_agent.logging import get_logger
@@ -31,6 +32,7 @@ class Deps:
     settings: Settings = field(default_factory=get_settings)
     on_event: Callable[[str, TimelineEvent], None] = lambda job_id, event: None
     snapshots: SnapshotStore | None = None  # set when the web (and plans) are recorded or replayed
+    connectors: ConnectorHub | None = None  # users' own documents and data
     judge_llm: LLM | None = None  # the hallucination judge; None = the writer's model
 
 

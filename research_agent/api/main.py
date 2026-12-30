@@ -11,6 +11,8 @@ POST /research/{id}/resume     retry a failed job from its last checkpoint
 POST /research/{id}/followup   research a follow-up question and edit the report
 GET  /research/{id}/report     the report (Markdown, or JSON with sources & claims)
 GET  /health
+/connectors, /uploads, /tokens your own data to research, and API tokens (api/connections.py)
+/mcp                           this agent as an MCP server (api/mcp_server.py)
 
 Every /research route needs a signed-in user (see api/auth.py) and only ever sees that user's
 jobs: someone else's job id gets 404, the same as one that doesn't exist.
@@ -29,6 +31,7 @@ from urllib.parse import urlparse
 import structlog
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from limits import parse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -38,7 +41,10 @@ from starlette.middleware.sessions import SessionMiddleware
 from research_agent import __version__
 from research_agent.api.auth import AuthUser, current_user
 from research_agent.api.auth import router as auth_router
+from research_agent.api.connections import router as connections_router
+from research_agent.api.mcp_server import build as build_mcp
 from research_agent.config import get_settings
+from research_agent.connectors.base import ConnectorError
 from research_agent.db import init_db
 from research_agent.logging import configure_logging, get_logger
 from research_agent.service import InvalidJobState, JobNotFound, ResearchService
@@ -78,13 +84,23 @@ async def lifespan(app: FastAPI):
         model=settings.model,
         recovered_jobs=len(recovered),
     )
-    yield
+    app.state.mcp = build_mcp(lambda: app.state.service, _job_or_404, _check_spend, _check_mcp_rate)
+    async with app.state.mcp.lifespan():
+        yield
     app.state.service.pool.shutdown(wait=False, cancel_futures=True)
 
 
 app = FastAPI(title="Autonomous Research Agent", version=__version__, lifespan=lifespan)
 app.state.limiter = limiter
 app.include_router(auth_router)
+app.include_router(connections_router)
+
+
+async def _mcp(scope, receive, send):
+    await app.state.mcp(scope, receive, send)  # built at startup, once per run
+
+
+app.mount("/mcp", _mcp)
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -143,6 +159,11 @@ class ResearchRequest(BaseModel):
     question: str = Field(min_length=10, max_length=500)
     auto_approve: bool = False
     model: str | None = Field(default=None, description="An id from GET /models; omit for the default")
+    connectors: list[str] = Field(default=[], max_length=10, description="Ids from GET /connectors to research too")
+    uploads: list[str] = Field(default=[], max_length=10, description="Ids from GET /uploads to research too")
+    drive_files: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{10,100}$")]] = Field(
+        default=[], max_length=10, description="Ids from GET /connectors/gdrive/files to research too"
+    )
 
 
 class FollowUpRequest(BaseModel):
@@ -174,6 +195,12 @@ def _check_spend(svc: ResearchService, user: AuthUser) -> None:
         raise HTTPException(429, f"you've reached your daily limit of ${cap:.2f}; please try again tomorrow")
 
 
+def _check_mcp_rate(user: AuthUser) -> None:
+    """The web API's submission rate limit, for research started over MCP."""
+    if not limiter.limiter.hit(parse(settings.rate_limit), f"user:{user.id}", "mcp"):
+        raise HTTPException(429, f"rate limit exceeded ({settings.rate_limit}); try again shortly")
+
+
 @app.post("/research", status_code=202)
 @limiter.limit(settings.rate_limit)
 def submit_research(request: Request, body: ResearchRequest, user: CurrentUser):
@@ -181,7 +208,20 @@ def submit_research(request: Request, body: ResearchRequest, user: CurrentUser):
     if body.model is not None and body.model not in {m.id for m in svc.models}:
         raise HTTPException(422, f"unknown model {body.model!r}; see GET /models")
     _check_spend(svc, user)
-    job_id = svc.create_job(body.question, body.auto_approve, get_remote_address(request), body.model, user.id)
+    try:
+        svc.connectors.check(user.id, body.connectors, body.uploads, body.drive_files)
+    except ConnectorError as e:
+        raise HTTPException(422, str(e)) from None
+    job_id = svc.create_job(
+        body.question,
+        body.auto_approve,
+        get_remote_address(request),
+        body.model,
+        user.id,
+        connectors=body.connectors,
+        uploads=body.uploads,
+        drive_files=body.drive_files,
+    )
     svc.submit(job_id)
     return {"job_id": job_id, "status": "queued"}
 

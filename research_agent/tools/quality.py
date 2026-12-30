@@ -42,6 +42,10 @@ HIGH = {
 LOW = {"quora.com", "reddit.com", "medium.com", "pinterest.com", "answers.com", "fandom.com"}
 
 
+# The user's own documents: the authority on what they say, so one is enough to verify a claim.
+CONNECTOR_QUALITY = 0.85
+
+
 def source_quality(domain: str) -> float:
     d = domain.lower()
     if d.endswith((".gov", ".edu", ".mil")) or ".gov." in d or ".ac." in d:

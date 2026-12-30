@@ -8,7 +8,7 @@ from research_agent.logging import get_logger
 from research_agent.nodes.base import Deps, traced
 from research_agent.state import Chunk, ResearchState, Source
 from research_agent.tools.chunking import chunk_markdown
-from research_agent.tools.quality import source_quality
+from research_agent.tools.quality import CONNECTOR_QUALITY, source_quality
 from research_agent.tools.sanitize import sanitize_text
 from research_agent.tools.search import SKIP_DOMAINS, domain_of, normalize_url
 
@@ -71,11 +71,38 @@ def collect_sources(
     return picked
 
 
+def connector_sources(
+    state: ResearchState, deps: Deps, queries: list[tuple[str, str]], first_id: int, errors: list[str]
+) -> list[Source]:
+    """The user's own documents for these queries, as sources numbered from first_id."""
+    if deps.connectors is None or state.user_id is None or not state.uses_own_data():
+        return []
+    seen = {s.url for s in state.sources}
+    picks = {"uploads": state.uploads, "gdrive": state.drive_files}
+    found = deps.connectors.find(state.user_id, state.connectors, picks, queries, seen, errors)
+    return [
+        Source(
+            id=f"S{n}",
+            url=f.document.url,
+            title=f.document.title[:150],
+            query=f.query,
+            subquestion_id=f.subquestion_id,
+            domain=f.connector,
+            published=f.document.modified_at.date().isoformat() if f.document.modified_at else None,
+            content=f.document.text,
+            quality=CONNECTOR_QUALITY,
+            kind="connector",
+        )
+        for n, f in enumerate(found, first_id)
+    ]
+
+
 def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list[Source], list[Chunk]]:
     """Fetches, cleans, sanitizes, chunks and embeds the given sources."""
     s = deps.settings
+    # Connector documents arrive with their text; only web pages need fetching.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        pages = list(pool.map(lambda src: deps.fetcher.fetch(src.url), sources))
+        pages = list(pool.map(lambda src: None if src.kind == "connector" else deps.fetcher.fetch(src.url), sources))
 
     sanitizer_llm = deps.llm if s.llm_sanitizer else None
     out_sources, chunks = [], []
@@ -87,6 +114,8 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
             src.title = (page.title or src.title or "")[:150]
             src.published = plausible_date(page.published)
             raw = page.text
+        elif src.kind == "connector":
+            src.fetched, raw, src.content = True, src.content, ""  # the chunks hold it from here
         else:
             raw = src.snippet  # fall back to the search snippet
         text, flags = sanitize_text(raw, sanitizer_llm)
@@ -94,7 +123,10 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
         if flags:  # a page that tries to steer the agent is a weaker witness, too
             src.quality = round(src.quality * 0.5, 3)
             log.warning("injection_flagged", source=src.id, url=src.url, count=len(flags))
-        pieces = chunk_markdown(text, s.chunk_tokens, s.chunk_overlap_tokens) if page else [("", text)]
+        if src.kind == "connector":  # a database row is short but complete: keep small pieces
+            pieces = chunk_markdown(text, s.chunk_tokens, s.chunk_overlap_tokens, min_tokens=5)
+        else:
+            pieces = chunk_markdown(text, s.chunk_tokens, s.chunk_overlap_tokens) if page else [("", text)]
         for n, (section, chunk_text) in enumerate(pieces):
             if chunk_text.strip() and chunk_text.strip() != "[removed: suspected prompt-injection text]":
                 chunks.append(
@@ -117,7 +149,11 @@ def search_node(state: ResearchState, deps: Deps) -> dict:
     # Follow-ups and reflection rounds research a small slice, so they fetch fewer pages.
     narrow = state.pending_followup() or state.reflect_feedback
     limit = s.followup_max_sources if narrow else s.max_sources
-    new = collect_sources(deps, queries, state.sources, limit, s.results_per_query, errors)
+    # Reflection queries are written from the draft, which may quote the user's own documents:
+    # those must not reach a search engine, so such a round looks only in the documents.
+    private = bool(state.reflect_feedback) and state.uses_own_data()
+    new = [] if private else collect_sources(deps, queries, state.sources, limit, s.results_per_query, errors)
+    new += connector_sources(state, deps, queries, len(state.sources) + len(new) + 1, errors)
     # A follow-up can still draw on the sources the report already has.
     if not new and not state.sources:
         raise RuntimeError("web search returned no usable sources")

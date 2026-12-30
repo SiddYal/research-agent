@@ -65,7 +65,9 @@ def split_sections(markdown: str) -> list[tuple[str, str]]:
     return sections
 
 
-def chunk_markdown(markdown: str, max_tokens: int = 450, overlap: int = 50) -> list[tuple[str, str]]:
+def chunk_markdown(
+    markdown: str, max_tokens: int = 450, overlap: int = 50, min_tokens: int = 25
+) -> list[tuple[str, str]]:
     """Returns [(section_heading, chunk_text)]."""
     chunks: list[tuple[str, str]] = []
     for heading, body in split_sections(markdown):
@@ -85,4 +87,4 @@ def chunk_markdown(markdown: str, max_tokens: int = 450, overlap: int = 50) -> l
         if cur:
             chunks.append((heading, cur))
     # Drop fragments too small to carry a claim (e.g. a lone caption).
-    return [(h, t) for h, t in chunks if count_tokens(t) >= 25]
+    return [(h, t) for h, t in chunks if count_tokens(t) >= min_tokens]

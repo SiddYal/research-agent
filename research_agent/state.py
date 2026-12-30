@@ -41,6 +41,9 @@ class Source(BaseModel):
     fetched: bool = False
     content: str = ""
     quality: float = 0.5
+    # "connector": from the user's own documents or data. `content` then carries the text from
+    # search to ingest, which clears it.
+    kind: Literal["web", "connector"] = "web"
     injection_flags: list[str] = Field(default_factory=list)
 
 
@@ -144,6 +147,10 @@ class Reflection(BaseModel):
 class ResearchState(BaseModel):
     job_id: str
     question: str
+    user_id: int | None = None  # whose connectors to use; credentials never enter the state
+    connectors: list[str] = Field(default_factory=list)
+    uploads: list[str] = Field(default_factory=list)
+    drive_files: list[str] = Field(default_factory=list)
     auto_approve: bool = False
     approved: bool | None = None
     plan: Plan | None = None
@@ -171,6 +178,9 @@ class ResearchState(BaseModel):
     timeline: list[TimelineEvent] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     cost_usd: float = 0.0
+
+    def uses_own_data(self) -> bool:
+        return bool(self.connectors or self.uploads or self.drive_files)
 
     def active_subquestions(self) -> list[SubQuestion]:
         subqs = self.plan.subquestions if self.plan else []
