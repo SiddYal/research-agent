@@ -61,15 +61,45 @@ meaningless.
 
 ### Results
 
-*Not measured yet.* Fill this table from `compare_runs.py` output (dev split, replay mode,
-3 runs each), then the held-out split the same way.
+Measured 2026-12-29 (local time) at commit `41a6274`: 19 questions x 3 repeats per setting, replay mode,
+three jobs at a time, `openai/gpt-4.1-mini` as writer **and** judge. All 114 jobs completed. Values
+are means; the standard deviation between the three repeats is in brackets.
 
-| Split | Loop | Coverage | Hallucination risk | Score | Must-cover | Latency (s) | Cost ($) | Run files |
-|---|---|---|---|---|---|---|---|---|
-| dev | off | | | | | | | |
-| dev | on | | | | | | | |
-| held-out | off | | | | | | | |
-| held-out | on | | | | | | | |
+| Split | Loop | Coverage | Hallucination risk | Score | Must-cover | Latency (s) | Cost ($) |
+|---|---|---|---|---|---|---|---|
+| dev (15) | off | 73.0% (3.5) | 8.2% (2.2) | 0.567 (0.070) | 90.0% (0.0) | 132 (8) | 0.041 |
+| dev (15) | on | 88.5% (1.9) | 2.0% (0.3) | 0.845 (0.015) | 91.1% (1.0) | 233 (23) | 0.074 |
+| held-out (4) | off | 72.4% (5.4) | 3.5% (3.2) | 0.655 (0.012) | 93.8% (6.3) | 119 (8) | 0.040 |
+| held-out (4) | on | 85.8% (0.8) | 3.2% (3.3) | 0.793 (0.060) | 95.8% (3.6) | 235 (16) | 0.072 |
+
+Run files: `bench/runs/20261230-041115-loop-off.json` and `bench/runs/20261230-045233-loop-on.json`.
+
+- **Coverage rises on both splits**, by 15 points on dev (95% bootstrap interval over questions:
+  12 to 19) and 13 on the four held-out questions, all four of which improved.
+- **Hallucination risk falls on dev** by 6 points (interval 2 to 10). On held-out questions it did
+  not measurably change, and four questions are too few to say more.
+- **It costs about 1.8 times as much and takes 1.8 to 2 times as long.**
+- **Must-cover recall is about the same**: the loop sources what a report says; it doesn't make it
+  cover more of the topic.
+
+Two checks on whether the gain is real, since the loop selects drafts by the score reported here:
+
+- The loop runs' *first* drafts scored the same as the loop-off reports (dev 0.565 against 0.567;
+  held-out 0.632 against 0.655), so the two settings started level. Reports did not get shorter:
+  33.5 statements against 32.6, with 29.6 cited against 23.8.
+- Redrafting alone and keeping the better copy would also raise the score. Estimated from the
+  loop-off repeats, one redraft of each weak report gives 0.676 on dev and 0.721 held-out; two give
+  0.715 and 0.766. The loop's 0.845 is well above that on dev. On held-out, 0.793 is not clearly so.
+
+Limits:
+
+- The judge is the writer's own model and has not been calibrated yet (below), so treat
+  hallucination risk as a relative number.
+- Replay misses were 122 with the loop off and 417 with it on. The loop writes new evidence
+  queries each time, and only 5 of its 203 had a saved result. The gain here therefore comes mostly
+  from re-reading pages already collected and redrafting. Live runs, where those searches return
+  pages, may differ in quality, latency and cost.
+- The dev split is also the one available for tuning, so held-out is the fairer estimate.
 
 ## Calibrating the judge
 

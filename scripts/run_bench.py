@@ -128,6 +128,8 @@ def main() -> int:
                 "settings": {
                     k: getattr(settings, k)
                     for k in (
+                        "model_routes",
+                        "llm_concurrency",
                         "max_reflect_rounds",
                         "reflect_min_coverage",
                         "reflect_max_hallucination",

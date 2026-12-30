@@ -21,4 +21,4 @@ USER app
 EXPOSE 8000
 # Migrations run on startup (init_db) as well, so this works with any DATABASE_URL.
 # --proxy-headers so per-IP rate limiting sees the client, not the platform's proxy.
-CMD ["sh", "-c", "uvicorn research_agent.api.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "uvicorn research_agent.api.main:app --host 0.0.0.0 --port ${PORT:-8000} --timeout-graceful-shutdown 5 --proxy-headers --forwarded-allow-ips='*'"]

@@ -215,7 +215,15 @@ class FakeLLM:
             return schema(fixes=fixes)
         raise NotImplementedError(schema.__name__)
 
-    def text(self, system, user, max_tokens=4000):
+    def text(self, system, user, max_tokens=4000, on_text=None):
+        body = self._report(user)
+        if on_text:
+            on_text(None)
+            for piece in re.findall(r"\S+\s*", body):
+                on_text(piece)
+        return body
+
+    def _report(self, user):
         self.calls.append(("text", user))
         claims = re.findall(r"- \((?:Q|R)[\d.]+\) (.*?) \[sources: ([^\]]+)\]", user)
         lines = ["# Eiffel Tower report", "", "## Executive summary", ""]

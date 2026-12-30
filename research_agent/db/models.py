@@ -128,6 +128,19 @@ class ApiToken(Base):
     last_used: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class CachedPage(Base):
+    """A public web page's extracted text, shared by all jobs for a while (tools/page_cache.py)."""
+
+    __tablename__ = "page_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)  # SHA-256 of the URL
+    url: Mapped[str] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    published: Mapped[str | None] = mapped_column(String(32))
+    text: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class ChunkRecord(Base):
     __tablename__ = "chunks"
 

@@ -154,8 +154,8 @@ research_agent/
 
 ## Metrics
 
-The benchmark, the reflection loop's measured effect and the judge's calibration are in
-[docs/evals.md](docs/evals.md). Each completed job stores, next to its report:
+Benchmark results are on one page in [docs/metrics.md](docs/metrics.md). How quality is measured is
+in [docs/evals.md](docs/evals.md), and speed and cost in [docs/inference.md](docs/inference.md). Each completed job stores, next to its report:
 
 | Metric | Meaning |
 |---|---|

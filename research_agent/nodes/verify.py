@@ -16,6 +16,7 @@ from research_agent.logging import get_logger
 from research_agent.nodes.base import UNTRUSTED_NOTE, Deps, traced, wrap_source
 from research_agent.nodes.retrieve import make_retriever
 from research_agent.nodes.search import collect_sources, ingest_sources
+from research_agent.parallel import pmap
 from research_agent.state import (
     Chunk,
     Claim,
@@ -24,6 +25,7 @@ from research_agent.state import (
     ResearchState,
     Source,
     Stance,
+    SubQuestion,
     VerifiedClaim,
 )
 from research_agent.tools.quality import age_years
@@ -79,18 +81,25 @@ def extract_node(state: ResearchState, deps: Deps) -> dict:
     chunk_map = state.chunk_map()
     claims: list[Claim] = list(state.extracted_claims)  # a follow-up adds to the earlier ones
     seen: list[set[str]] = [_terms(c.text) for c in claims]
-    for sq in state.active_subquestions():
+
+    def extract(sq: SubQuestion) -> list[_ClaimOut]:
         chunks = [chunk_map[cid] for cid in state.retrieved.get(sq.id, []) if cid in chunk_map]
         if not chunks:
-            continue
+            return []
         passages = "\n\n".join(wrap_source(c.source_id, _title(state, c.source_id), c.text, c.id) for c in chunks)
-        out = deps.llm.structured(
+        out = deps.llm_for("extract").structured(
             EXTRACT_SYSTEM.format(max_claims=deps.settings.max_claims_per_subquestion),
-            f"Subquestion: {sq.question}\n\n{passages}",
+            f"SubQuestion: {sq.question}\n\n{passages}",
             _ClaimsOut,
             max_tokens=2500,
         )
-        for c in out.claims[: deps.settings.max_claims_per_subquestion]:
+        return out.claims[: deps.settings.max_claims_per_subquestion]
+
+    # Asked in parallel, then numbered and de-duplicated in subquestion order.
+    subquestions = state.active_subquestions()
+    found = pmap(extract, subquestions, deps.settings.llm_concurrency)
+    for sq, extracted in zip(subquestions, found, strict=True):
+        for c in extracted:
             chunk = chunk_map.get(c.chunk_id)
             if chunk is None:
                 log.warning("claim_unknown_chunk", chunk_id=c.chunk_id)
@@ -226,6 +235,7 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
     chunk_map = state.chunk_map()
     sources = {s.id: s for s in state.sources}
     results = dict(done)
+    retriever.prepare([c.text for c in todo])
 
     previous = {c.id: c for c in state.verified_claims}
     if state.verification_round > 0:
@@ -240,8 +250,7 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
             results[cid] = previous[cid]
         todo = [c for c in todo if c.id not in unchanged]
 
-    for i in range(0, len(todo), 4):
-        batch = todo[i : i + 4]
+    def check(batch: list[Claim]) -> list[VerifiedClaim]:
         evidence = {c.id: gather_evidence(c, retriever, chunk_map) for c in batch}
         blocks = []
         for c in batch:
@@ -249,8 +258,9 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
                 wrap_source(ch.source_id, sources[ch.source_id].title, ch.text[:1500], ch.id) for ch in evidence[c.id]
             )
             blocks.append(f'<claim id="{c.id}">{c.text}</claim>\nEvidence:\n{passages}')
-        out = deps.llm.structured(VERIFY_SYSTEM, "\n\n---\n\n".join(blocks), _Verdicts, max_tokens=2500)
+        out = deps.llm_for("verify").structured(VERIFY_SYSTEM, "\n\n---\n\n".join(blocks), _Verdicts, max_tokens=2500)
         verdicts = {v.claim_id: v for v in out.verdicts}
+        checked = []
         for c in batch:
             ev_chunks = {ch.id: ch for ch in evidence[c.id]}
             assessed = []
@@ -265,7 +275,12 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
                             note=a.note,
                         )
                     )
-            results[c.id] = decide_status(c, assessed, sources)
+            checked.append(decide_status(c, assessed, sources))
+        return checked
+
+    batches = [todo[i : i + 4] for i in range(0, len(todo), 4)]
+    for checked in pmap(check, batches, deps.settings.llm_concurrency):
+        results.update({c.id: c for c in checked})
 
     ordered = [results[c.id] for c in state.extracted_claims if c.id in results]
     counts = {k: sum(c.status == k for c in ordered) for k in ("verified", "uncertain", "contradicted")}

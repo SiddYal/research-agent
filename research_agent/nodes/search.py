@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-
 from research_agent.logging import get_logger
 from research_agent.nodes.base import Deps, traced
+from research_agent.parallel import pmap
 from research_agent.state import Chunk, ResearchState, Source
 from research_agent.tools.chunking import chunk_markdown
 from research_agent.tools.quality import CONNECTOR_QUALITY, source_quality
 from research_agent.tools.sanitize import sanitize_text
-from research_agent.tools.search import SKIP_DOMAINS, domain_of, normalize_url
+from research_agent.tools.search import SKIP_DOMAINS, SearchResult, domain_of, normalize_url
 
 log = get_logger(__name__)
 
@@ -36,12 +35,18 @@ def collect_sources(
     """Runs the queries and returns new, de-duplicated sources, spread across subquestions."""
     seen = {normalize_url(s.url) for s in existing}
     buckets: dict[str, list[Source]] = {}
-    for sq_id, query in queries:
+
+    def run(query: str) -> list[SearchResult] | Exception:
         try:
-            results = deps.search.search(query, per_query)
+            return deps.search.search(query, per_query)
         except Exception as e:
-            errors.append(f"search failed for {query!r}: {e!r}"[:300])
             log.warning("search_failed", query=query, error=repr(e))
+            return e
+
+    found = pmap(run, [q for _, q in queries], deps.settings.search_concurrency)
+    for (sq_id, query), results in zip(queries, found, strict=True):
+        if isinstance(results, Exception):
+            errors.append(f"search failed for {query!r}: {results!r}"[:300])
             continue
         for r in results:
             key, domain = normalize_url(r.url), domain_of(r.url)
@@ -101,11 +106,11 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
     """Fetches, cleans, sanitizes, chunks and embeds the given sources."""
     s = deps.settings
     # Connector documents arrive with their text; only web pages need fetching.
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        pages = list(pool.map(lambda src: None if src.kind == "connector" else deps.fetcher.fetch(src.url), sources))
+    pages = pmap(lambda src: None if src.kind == "connector" else deps.fetcher.fetch(src.url), sources, 8)
 
-    sanitizer_llm = deps.llm if s.llm_sanitizer else None
-    out_sources, chunks = [], []
+    sanitizer_llm = deps.llm_for("sanitize") if s.llm_sanitizer else None
+    out_sources: list[Source] = []
+    raws: list[str] = []
     for src, page in zip(sources, pages, strict=True):
         src = src.model_copy()
         if page:
@@ -118,7 +123,12 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
             src.fetched, raw, src.content = True, src.content, ""  # the chunks hold it from here
         else:
             raw = src.snippet  # fall back to the search snippet
-        text, flags = sanitize_text(raw, sanitizer_llm)
+        out_sources.append(src)
+        raws.append(raw)
+
+    chunks: list[Chunk] = []
+    cleaned = pmap(lambda raw: sanitize_text(raw, sanitizer_llm), raws, s.llm_concurrency)
+    for src, page, (text, flags) in zip(out_sources, pages, cleaned, strict=True):
         src.injection_flags = flags
         if flags:  # a page that tries to steer the agent is a weaker witness, too
             src.quality = round(src.quality * 0.5, 3)
@@ -132,7 +142,6 @@ def ingest_sources(deps: Deps, job_id: str, sources: list[Source]) -> tuple[list
                 chunks.append(
                     Chunk(id=f"{src.id}-c{n}", source_id=src.id, text=chunk_text, section=section, position=n)
                 )
-        out_sources.append(src)
 
     if chunks:
         titles = {src.id: src.title for src in out_sources}

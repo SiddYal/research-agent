@@ -6,6 +6,7 @@ GET  /examples/{slug}          one example report with its scores
 POST /research                 submit a question            -> 202 {job_id, status}
 GET  /research                 your recent jobs
 GET  /research/{id}            status, plan, timeline, metrics
+GET  /research/{id}/events     live progress and the report as it is written (server-sent events)
 POST /research/{id}/approve    approve / edit / reject the plan, or a low-confidence report
 POST /research/{id}/resume     retry a failed job from its last checkpoint
 POST /research/{id}/followup   research a follow-up question and edit the report
@@ -20,8 +21,10 @@ jobs: someone else's job id gets 404, the same as one that doesn't exist.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,7 +33,8 @@ from urllib.parse import urlparse
 
 import structlog
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from limits import parse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
@@ -47,11 +51,12 @@ from research_agent.config import get_settings
 from research_agent.connectors.base import ConnectorError
 from research_agent.db import init_db
 from research_agent.logging import configure_logging, get_logger
-from research_agent.service import InvalidJobState, JobNotFound, ResearchService
+from research_agent.service import ACTIVE, InvalidJobState, JobNotFound, ResearchService
 
 log = get_logger(__name__)
 settings = get_settings()
 STATIC = Path(__file__).parent / "static"
+EVENTS_MAX_S = 600  # then the browser reconnects, which checks the sign-in again
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
@@ -242,6 +247,39 @@ def list_research(request: Request, user: CurrentUser, limit: int = 20):
 @app.get("/research/{job_id}")
 def get_research(request: Request, job_id: str, user: CurrentUser):
     return _job_or_404(service(request), job_id, user)
+
+
+@app.get("/research/{job_id}/events")
+def watch_research(request: Request, job_id: str, user: CurrentUser):
+    """Server-sent events while a job runs: `update` (something changed; fetch the job again),
+    `draft` (the next piece of the report as it is written), `reset` (a new draft starts) and
+    `done` (the job stopped or is waiting for you). The browser reconnects by itself."""
+    svc = service(request)
+    _job_or_404(svc, job_id, user)
+    if svc.live.full(job_id):
+        raise HTTPException(429, "this job is already open in too many windows")
+
+    async def events():
+        queue = svc.live.watch(job_id)  # before the first status check, so no change is missed
+        try:
+            check, ends = True, time.monotonic() + EVENTS_MAX_S
+            while time.monotonic() < ends:
+                if check and (await run_in_threadpool(svc.get_job_row, job_id)).status not in ACTIVE:
+                    yield "event: done\ndata: null\n\n"
+                    return
+                try:
+                    kind, data = await asyncio.wait_for(queue.get(), 15)
+                except TimeoutError:
+                    check = True
+                    yield ": still here\n\n"  # keeps proxies from closing a quiet connection
+                    continue
+                check = kind == "update"
+                yield f"event: {kind}\ndata: {json.dumps(data)}\n\n"
+        finally:
+            svc.live.unwatch(job_id, queue)
+
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
 
 
 @app.post("/research/{job_id}/approve", status_code=202)

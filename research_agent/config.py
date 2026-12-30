@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+Role = Literal["planner", "sanitize", "rerank", "extract", "verify", "writer", "reflect"]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -14,8 +16,14 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"
     anthropic_model: str = "claude-haiku-5-5"
+    # A different model for some steps, as JSON: {"verify": "openai/gpt-4.1-nano"}. Steps not
+    # named use the job's model. Measure quality on the benchmark before changing these.
+    model_routes: dict[Role, str] = {}
     llm_timeout_s: float = 120.0
     llm_max_attempts: int = 4
+    # How many independent calls one job makes at once. Each running job has its own allowance.
+    llm_concurrency: int = 8
+    search_concurrency: int = 2  # low: DuckDuckGo throttles, and then returns empty results
 
     # Embeddings: OpenAI when a key is present, otherwise a local hashing embedder.
     embedding_model: str = "text-embedding-3-small"
@@ -26,6 +34,7 @@ class Settings(BaseSettings):
     results_per_query: int = 5
     max_sources: int = 15
     fetch_timeout_s: float = 15.0
+    page_cache_hours: float = 24.0  # reuse pages fetched by any job this recently; 0 = off
     max_doc_chars: int = 40_000
 
     # Planning / retrieval / verification

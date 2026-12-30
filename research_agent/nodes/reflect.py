@@ -83,7 +83,7 @@ Judge every index."""
 def reflect_node(state: ResearchState, deps: Deps) -> dict:
     flagged = flagged_sentences(state)
     numbered = "\n".join(f"[{i}] {s}" for i, s in enumerate(flagged))
-    out = deps.llm.structured(
+    out = deps.llm_for("reflect").structured(
         TRIAGE_SYSTEM, f"Research question: {state.question}\n\n{numbered}", _Triage, max_tokens=1200
     )
     decided = {f.index: f for f in out.fixes if 0 <= f.index < len(flagged)}
