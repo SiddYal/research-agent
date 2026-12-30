@@ -39,6 +39,25 @@ class Settings(BaseSettings):
     max_verification_rounds: int = 1
     llm_sanitizer: bool = True
 
+    # Reflection: after scoring, redo weak drafts (find evidence for unsupported or uncited
+    # sentences, or drop them) while the score improves. Score = coverage - 2 * hallucination.
+    max_reflect_rounds: int = 2
+    # The hallucination judge, as "<provider>/<model>". Unset = the writer's model, which then
+    # grades its own work; a different model avoids that bias (see docs/evals.md).
+    judge_model: str | None = None
+    reflect_min_coverage: float = 0.8
+    reflect_max_hallucination: float = 0.05
+    # A final report still below these pauses for the user's review (auto-approved jobs just
+    # get a caveat). Looser than the reflection targets, so only clearly weak reports pause.
+    review_low_confidence: bool = True
+    review_min_coverage: float = 0.6
+    review_max_hallucination: float = 0.15
+
+    # Bench: record or replay the web so before/after comparisons see the same pages.
+    # off | record (live, saved) | replay (saved only; a miss is empty) | auto (saved, else record)
+    web_snapshots: Literal["off", "record", "replay", "auto"] = "off"
+    snapshot_dir: str = "bench/snapshots"
+
     # Follow-up questions on a finished report (each researches a smaller slice)
     followup_max_subquestions: int = 3
     followup_max_sources: int = 8

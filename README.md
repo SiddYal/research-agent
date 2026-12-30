@@ -100,7 +100,7 @@ docker compose up --build
 | `GET` | `/research` | your recent jobs |
 
 Job states: `queued → running → awaiting_approval → running → completed`, or `failed` /
-`rejected`. A follow-up takes a completed job through `running` (and `awaiting_approval`) again. Every response carries an `x-request-id` header that also appears on every log line.
+`rejected`; a report still weak after revision pauses as `review_required` (approve it with a caveat, or reject it). A follow-up takes a completed job through `running` (and `awaiting_approval`) again. Every response carries an `x-request-id` header that also appears on every log line.
 
 ## Architecture
 
@@ -152,7 +152,8 @@ research_agent/
 
 ## Metrics
 
-Each completed job stores, next to its report:
+The benchmark, the reflection loop's measured effect and the judge's calibration are in
+[docs/evals.md](docs/evals.md). Each completed job stores, next to its report:
 
 | Metric | Meaning |
 |---|---|
@@ -194,6 +195,10 @@ for the full list.
 | `MAX_JOB_COST_USD` | 0.50 | a job stops if it spends more |
 | `DAILY_COST_CAP_USD` | 2.00 | new jobs are refused beyond this, all users together |
 | `USER_DAILY_COST_CAP_USD` | 0.50 | the same, per signed-in user |
+| `MAX_REFLECT_ROUNDS` | 2 | revision rounds for weak first drafts (`0` turns reflection off) |
+| `REFLECT_MIN_COVERAGE` / `REFLECT_MAX_HALLUCINATION` | 0.8 / 0.05 | below or above these, a draft is revised |
+| `REVIEW_MIN_COVERAGE` / `REVIEW_MAX_HALLUCINATION` | 0.6 / 0.15 | a final report past these pauses for review |
+| `JUDGE_MODEL` | writer's model | the hallucination judge, e.g. `anthropic/claude-haiku-5-5` |
 | `AUTH_MODE` | auto | `github` (sign-in; set it when hosted) or `local` (no sign-in); auto picks `github` when `GITHUB_CLIENT_ID` is set |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | – | GitHub OAuth app; callback `<base url>/auth/callback` |
 | `SESSION_SECRET` | random | signs the session cookie; set it so sessions survive restarts |

@@ -2,7 +2,9 @@
 
     planner -> human_approval -(approved)-> search -> ingest -> retrieve -> extract_claims
             -> verify -(unresolved claims, rounds left)-> followup_search -> verify
-                      -(otherwise)-> writer -> evaluate -> END
+                      -(otherwise)-> writer -> evaluate
+    evaluate -(weak first draft, rounds and budget left)-> reflect -> search ... -> writer -> evaluate
+             -(otherwise)-> finalize (keeps the best draft) -(still weak)-> review (pause) -> END
 
 A reader's follow-up question re-runs the same thread from START on the finished state:
 
@@ -40,6 +42,14 @@ from research_agent.nodes import (
     verify_node,
     writer_node,
 )
+from research_agent.nodes.reflect import (
+    after_reflect,
+    finalize_node,
+    needs_review,
+    needs_revision,
+    reflect_node,
+    review_node,
+)
 from research_agent.nodes.verify import needs_followup
 from research_agent.state import ResearchState
 
@@ -72,12 +82,15 @@ def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver | None = None):
         "evaluate": evaluate_node,
         "followup_planner": followup_planner_node,
         "followup_approval": followup_approval_node,
+        "reflect": reflect_node,
+        "finalize": finalize_node,
+        "review": review_node,
     }
     for name, fn in nodes.items():
         g.add_node(
             name,
             (lambda f: lambda state: f(state, deps))(fn),
-            retry_policy=None if name in ("human_approval", "followup_approval") else RETRY,
+            retry_policy=None if name in ("human_approval", "followup_approval", "review") else RETRY,
         )
 
     g.add_conditional_edges(
@@ -98,7 +111,14 @@ def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver | None = None):
     )
     g.add_edge("followup_search", "verify")
     g.add_edge("writer", "evaluate")
-    g.add_edge("evaluate", END)
+    # Reflection: weak first drafts are redone while they improve; the best draft is kept.
+    settings = deps.settings
+    g.add_conditional_edges(
+        "evaluate", lambda s: "reflect" if needs_revision(s, settings) else "finalize", ["reflect", "finalize"]
+    )
+    g.add_conditional_edges("reflect", after_reflect, ["search", "writer"])
+    g.add_conditional_edges("finalize", lambda s: "review" if needs_review(s, settings) else END, ["review", END])
+    g.add_edge("review", END)
     return g.compile(checkpointer=checkpointer)
 
 

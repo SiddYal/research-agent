@@ -114,7 +114,9 @@ def search_node(state: ResearchState, deps: Deps) -> dict:
     s = deps.settings
     queries = [(sq.id, q) for sq in state.active_subquestions() for q in sq.search_queries]
     errors = list(state.errors)
-    limit = s.followup_max_sources if state.pending_followup() else s.max_sources
+    # Follow-ups and reflection rounds research a small slice, so they fetch fewer pages.
+    narrow = state.pending_followup() or state.reflect_feedback
+    limit = s.followup_max_sources if narrow else s.max_sources
     new = collect_sources(deps, queries, state.sources, limit, s.results_per_query, errors)
     # A follow-up can still draw on the sources the report already has.
     if not new and not state.sources:

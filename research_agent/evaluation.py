@@ -63,6 +63,20 @@ JUDGE_SYSTEM = (
 )
 
 
+def judge_statements(llm: LLM, claims: list[str], sents: list[str]) -> set[int]:
+    """The indexes of the statements the judge finds unsupported by the verified claims.
+    Shared by evaluate() and the judge-calibration script, so both ask exactly the same thing."""
+    numbered = "\n".join(f"[{i}] {s}" for i, s in enumerate(sents))
+    claim_list = "\n".join(f"- {c}" for c in claims)
+    out = llm.structured(
+        JUDGE_SYSTEM,
+        f"Verified claims:\n{claim_list}\n\nReport statements:\n{numbered}",
+        _Judgement,
+        max_tokens=2500,
+    )
+    return {j.index for j in out.statements if not j.supported and 0 <= j.index < len(sents)}
+
+
 def evaluate(state: ResearchState, llm: LLM | None) -> Evaluation:
     report = state.report or ""
     body = report_body(report)
@@ -76,16 +90,9 @@ def evaluate(state: ResearchState, llm: LLM | None) -> Evaluation:
     unsupported: list[str] = []
     verified = [c for c in state.verified_claims if c.status == "verified"]
     if llm is not None and sents and verified:
-        claims = "\n".join(f"- {c.text}" for c in verified)
-        numbered = "\n".join(f"[{i}] {s}" for i, s in enumerate(sents))
         try:
-            out = llm.structured(
-                JUDGE_SYSTEM,
-                f"Verified claims:\n{claims}\n\nReport statements:\n{numbered}",
-                _Judgement,
-                max_tokens=2500,
-            )
-            unsupported = [sents[j.index] for j in out.statements if not j.supported and 0 <= j.index < len(sents)]
+            flagged = judge_statements(llm, [c.text for c in verified], sents)
+            unsupported = [sents[i] for i in sorted(flagged)]
         except Exception as e:
             log.warning("hallucination_judge_failed", error=repr(e))
 

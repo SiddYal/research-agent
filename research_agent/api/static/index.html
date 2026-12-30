@@ -66,7 +66,9 @@
   .chip.completed { background: var(--ok-soft); color: var(--ok); }
   .chip.failed, .chip.rejected { background: var(--bad-soft); color: var(--bad); }
   .chip.running, .chip.queued { background: var(--accent-soft); color: var(--accent); }
-  .chip.awaiting_approval { background: var(--warn-soft); color: var(--warn); }
+  .chip.awaiting_approval, .chip.review_required { background: var(--warn-soft); color: var(--warn); }
+  .flagged { margin: 8px 0 0; padding-left: 18px; font-size: .92rem; }
+  .flagged li { margin-bottom: 4px; }
   .meta { color: var(--muted); font-size: .85rem; margin-top: 4px; }
 
   ol.steps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 6px;
@@ -192,6 +194,19 @@
     </div>
   </section>
 
+  <!-- 3b. Low-confidence review -->
+  <section class="panel hidden" id="review">
+    <h2>Review this report before it's final</h2>
+    <p class="hint" style="margin:0" id="review-summary"></p>
+    <div class="plan-k" id="flagged-k">Statements the checker couldn't support</div>
+    <ul class="flagged" id="flagged"></ul>
+    <div class="row">
+      <button id="review-reject" class="danger">Reject report</button>
+      <span class="spacer"></span>
+      <button id="review-accept">Accept with caveat</button>
+    </div>
+  </section>
+
   <!-- 4. Report -->
   <section class="panel hidden" id="result">
     <div class="row" style="margin:0 0 16px">
@@ -253,8 +268,10 @@ const STEPS = [
   ["planner", "Plan the research"], ["human_approval", "Your approval"], ["search", "Search the web"],
   ["ingest", "Read and clean sources"], ["retrieve", "Find relevant passages"], ["extract_claims", "Extract claims"],
   ["verify", "Verify claims"], ["followup_search", "Follow-up search"], ["writer", "Write the report"],
-  ["evaluate", "Score the report"],
+  ["evaluate", "Score the report"], ["reflect", "Revise weak sentences"], ["review", "Your review"],
 ];
+// Steps that only appear when they run.
+const OPTIONAL = new Set(["followup_search", "reflect", "review"]);
 // A follow-up pass: same research steps, but it plans only the follow-up and edits the report.
 const FOLLOWUP_STEPS = [["followup_planner", "Plan the follow-up"], ["followup_approval", "Your approval"],
   ...STEPS.slice(2).map(([k, label]) => [k, k === "writer" ? "Update the report" : label])];
@@ -262,6 +279,7 @@ const FU_STATUS = { planning: "Planning", awaiting_approval: "Needs your approva
                     completed: "Done", rejected: "Rejected" };
 const toDate = (s) => new Date(s + (s.endsWith("Z") || /[+-]\d\d:\d\d$/.test(s) ? "" : "Z"));
 const STATUS = { queued: "Queued", running: "Researching", awaiting_approval: "Needs your approval",
+                 review_required: "Needs your review",
                  completed: "Completed", failed: "Failed", rejected: "Plan rejected" };
 
 let jobId = new URLSearchParams(location.search).get("job");
@@ -371,17 +389,21 @@ function renderSteps(job) {
   const last = timeline.at(-1)?.node;
   let active = null;
   if (["queued", "running"].includes(job.status)) {
+    // A reflection round re-runs earlier steps; show it as one "Revise" step while it works.
     active = last === "followup_search" ? "verify"
-      : steps.map(([k]) => k).find((k) => k !== "followup_search" && !done.has(k));
+      : done.has("reflect") ? "reflect"
+      : steps.map(([k]) => k).find((k) => !OPTIONAL.has(k) && !done.has(k));
   }
   // The follow-up search only runs when some claims lacked corroboration;
   // a rejected follow-up stops at the approval.
   const stopped = fu?.status === "rejected";
-  const visible = steps.filter(([k], i) => (k !== "followup_search" || done.has(k) || failed.has(k)) && (!stopped || i < 2));
+  const visible = steps.filter(([k], i) =>
+    (!OPTIONAL.has(k) || done.has(k) || failed.has(k) || k === active || (k === "review" && job.status === "review_required"))
+    && (!stopped || i < 2));
   $("steps").replaceChildren(...visible
     .map(([k, label]) => {
       let cls = "", mark = "";
-      if (job.status === "awaiting_approval" && k === approval) cls = "waiting";
+      if ((job.status === "awaiting_approval" && k === approval) || (job.status === "review_required" && k === "review")) cls = "waiting";
       else if (k === active) cls = "active";  // incl. verify's second pass after a follow-up
       else if (done.has(k)) { cls = "done"; mark = "✓"; }
       else if (failed.has(k) && job.status === "failed") { cls = "failed"; mark = "!"; }
@@ -419,9 +441,12 @@ async function poll() {
     else renderPlan(job.plan);
   }
   if (job.status !== "awaiting_approval") show("plan", false);
-  // The report stays readable while a follow-up updates it.
+  show("review", job.status === "review_required");
+  if (job.status === "review_required") renderReview(job);
+  // The report stays readable while a follow-up updates it, and while it waits for review.
   if (job.has_report && reportFor !== `${jobId}:${job.version}`) { reportFor = `${jobId}:${job.version}`; await renderReport(job); }
-  if (job.has_report) renderFollowups(job);
+  if (job.has_report && job.status !== "review_required") renderFollowups(job);
+  else show("followups", false);
   if (job.status !== lastStatus) { lastStatus = job.status; loadRecent(); }
   if (["queued", "running"].includes(job.status)) timer = setTimeout(poll, 2000);
 }
@@ -491,6 +516,31 @@ async function decide(approved) {
   } catch (e) { showError("job-error", e.message); }
   ["approve", "reject"].forEach((b) => ($(b).disabled = false));
 }
+
+// ---------------------------------------------------------------- review
+function renderReview(job) {
+  const r = job.review || {};
+  const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+  $("review-summary").textContent = `The finished report scored below the quality bar: ${pct(r.citation_coverage)} of `
+    + `sentences cited and ${pct(r.hallucination_risk)} judged unsupported, after the agent's own revisions. `
+    + "Read it below, then accept it with a caveat at the top, or reject it.";
+  const flagged = r.unsupported || [];
+  $("flagged").replaceChildren(...flagged.map((t) => el("li", { textContent: t })));
+  show("flagged-k", flagged.length > 0);
+}
+
+async function decideReview(approved) {
+  ["review-accept", "review-reject"].forEach((b) => ($(b).disabled = true));
+  try {
+    await api(`/research/${jobId}/approve`, { method: "POST", body: JSON.stringify({ approved }) });
+    show("review", false);
+    reportFor = null;  // re-render once it's final (with the caveat)
+    poll();
+  } catch (e) { showError("job-error", e.message); }
+  ["review-accept", "review-reject"].forEach((b) => ($(b).disabled = false));
+}
+$("review-accept").onclick = () => decideReview(true);
+$("review-reject").onclick = () => decideReview(false);
 
 // ---------------------------------------------------------------- report
 function linkCitations(md) {

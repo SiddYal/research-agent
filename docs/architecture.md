@@ -20,7 +20,13 @@ graph TD
     followup --> verify
     verify -- otherwise --> writer
     writer --> evaluate
-    evaluate --> done([report + metrics])
+    evaluate -- weak first draft, rounds left --> reflect
+    reflect -- evidence queries --> search
+    reflect -- only drops --> writer
+    evaluate -- otherwise --> finalize[finalize: keep the best draft]
+    finalize -- still weak --> review{review}
+    finalize --> done([report + metrics])
+    review --> done
 ```
 
 The diagram LangGraph generates from the compiled graph is in [graph.mmd](graph.mmd).
@@ -36,7 +42,10 @@ The diagram LangGraph generates from the compiled graph is in [graph.mmd](graph.
 | `verify` | Gathers evidence from other sources per claim; the LLM labels each passage; `decide_status` turns that into verified / uncertain / contradicted | [nodes/verify.py](../research_agent/nodes/verify.py) |
 | `followup_search` | Targeted search for uncorroborated claims, then back to `verify` (bounded rounds) | [nodes/verify.py](../research_agent/nodes/verify.py) |
 | `writer` | Writes the report from **verified claims only**; appendix and references are generated deterministically. After a follow-up it **edits** the report instead (see below) | [nodes/writer.py](../research_agent/nodes/writer.py) |
-| `evaluate` | Citation coverage, source diversity, hallucination risk (LLM-as-judge), cost, latency | [evaluation.py](../research_agent/evaluation.py) |
+| `evaluate` | Citation coverage, source diversity, hallucination risk (LLM-as-judge), cost, latency; remembers the best-scoring draft | [evaluation.py](../research_agent/evaluation.py) |
+| `reflect` | Weak first drafts: sorts flagged sentences into *find evidence* (temporary subquestions run through search ... verify) or *drop*, then the writer redrafts | [nodes/reflect.py](../research_agent/nodes/reflect.py) |
+| `finalize` | Restores the best draft if a later round scored worse | [nodes/reflect.py](../research_agent/nodes/reflect.py) |
+| `review` | `interrupt()` when the final report is still weak: accept with a caveat, or reject | [nodes/reflect.py](../research_agent/nodes/reflect.py) |
 
 | `followup_planner` | A reader's follow-up question → 1–3 new subquestions, skipping what the report already covers | [nodes/followups.py](../research_agent/nodes/followups.py) |
 | `followup_approval` | `interrupt()`, like `human_approval`, for the follow-up's subquestions (skipped for auto-approved jobs) | [nodes/followups.py](../research_agent/nodes/followups.py) |

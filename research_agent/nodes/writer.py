@@ -28,6 +28,15 @@ Rules:
 Today's date is {today}."""
 
 
+REVISION_FEEDBACK = (
+    "Revision request. The previous draft had sentences that were uncited or not supported by the "
+    "verified claims. Write the full report again from the verified claims above. For each FIX "
+    "sentence, state it only if a verified claim supports it, ending with that claim's source ids; "
+    "otherwise leave it out. Leave out every DROP sentence. Every factual sentence must end with "
+    "its citations.\n"
+)
+
+
 def format_claims(claims: list[VerifiedClaim]) -> str:
     return "\n".join(
         f"- ({c.subquestion_id}) {c.text} [sources: {', '.join(c.supporting_sources)}]"
@@ -281,5 +290,7 @@ def writer_node(state: ResearchState, deps: Deps) -> dict:
             f"Subquestions: {'; '.join(f'{q.id}: {q.question}' for q in plan.subquestions)}\n\n"
             f"Verified claims:\n{format_claims(verified)}"
         )
+        if state.reflect_feedback:  # a reflection round: redraft, fixing what the last draft got wrong
+            user += "\n\n" + REVISION_FEEDBACK + "\n".join(f"- {f}" for f in state.reflect_feedback)
         body = deps.llm.text(WRITER_SYSTEM.format(today=date.today().isoformat()), user, max_tokens=4000).strip()
-    return {"report": f"{body}\n\n{appendix(state, body)}\n"}
+    return {"report": f"{body}\n\n{appendix(state, body)}\n", "reflect_feedback": [], "active": []}

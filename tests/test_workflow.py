@@ -56,6 +56,7 @@ def test_pauses_for_approval_then_completes(svc):
         "verify",
         "writer",
         "evaluate",
+        "finalize",
     ]
     report = svc.get_job_row(job_id).report
     assert FALSE_FACT not in report.split("## Contested")[0]
@@ -243,7 +244,7 @@ def test_failed_node_resumes_without_rerunning_earlier_nodes(svc, sql_deps):
     assert svc.resume(job_id, background=False) == "completed"
     assert sum(1 for name, _ in sql_deps.llm.calls if name == "_PlanOut") == planner_calls
     ok = nodes_run(svc, job_id)
-    assert ok.count("planner") == 1 and ok.count("search") == 1 and ok[-1] == "evaluate"
+    assert ok.count("planner") == 1 and ok.count("search") == 1 and ok[-2:] == ["evaluate", "finalize"]
 
 
 def test_job_state_survives_restart(settings, sql_deps, tmp_path):

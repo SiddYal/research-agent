@@ -6,7 +6,7 @@ GET  /examples/{slug}          one example report with its scores
 POST /research                 submit a question            -> 202 {job_id, status}
 GET  /research                 your recent jobs
 GET  /research/{id}            status, plan, timeline, metrics
-POST /research/{id}/approve    approve / edit / reject the plan
+POST /research/{id}/approve    approve / edit / reject the plan, or a low-confidence report
 POST /research/{id}/resume     retry a failed job from its last checkpoint
 POST /research/{id}/followup   research a follow-up question and edit the report
 GET  /research/{id}/report     the report (Markdown, or JSON with sources & claims)
@@ -152,6 +152,7 @@ class FollowUpRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     approved: bool = True
     plan: dict | None = Field(default=None, description="Optionally, an edited plan to use instead")
+    report: str | None = Field(default=None, description="Review only: an edited report to accept instead")
 
 
 def _job_or_404(svc: ResearchService, job_id: str, user: AuthUser) -> dict:
@@ -209,7 +210,7 @@ def approve_research(request: Request, job_id: str, body: ApprovalRequest, user:
     svc = service(request)
     _job_or_404(svc, job_id, user)
     try:
-        svc.approve(job_id, body.approved, body.plan)
+        svc.approve(job_id, body.approved, body.plan, report=body.report)
     except InvalidJobState as e:
         raise HTTPException(409, str(e)) from e
     return {"job_id": job_id, "status": "running" if body.approved else "rejecting"}

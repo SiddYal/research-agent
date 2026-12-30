@@ -33,13 +33,15 @@ from research_agent.llm import (
     make_embedder,
     make_llm,
     metered,
+    model_option,
 )
 from research_agent.logging import get_logger
 from research_agent.nodes import Deps
 from research_agent.state import FollowUp, ResearchState, TimelineEvent
 from research_agent.storage import make_artifact_store
 from research_agent.tools.fetch import PageFetcher
-from research_agent.tools.search import make_search
+from research_agent.tools.search import SearchProvider, make_search
+from research_agent.tools.snapshot import SnapshotFetcher, SnapshotSearch, SnapshotStore
 
 log = get_logger(__name__)
 
@@ -55,13 +57,27 @@ class InvalidJobState(RuntimeError):
 
 
 def default_deps(settings: Settings) -> Deps:
+    search: SearchProvider = make_search(settings)
+    fetcher = PageFetcher(settings.fetch_timeout_s, settings.max_doc_chars)
+    snapshots = None
+    if settings.web_snapshots != "off":  # benchmarks: record or replay the web
+        snapshots = SnapshotStore(settings.snapshot_dir, settings.web_snapshots)
+        search, fetcher = SnapshotSearch(search, snapshots), SnapshotFetcher(fetcher, snapshots)  # type: ignore[assignment]
+    judge = None
+    if settings.judge_model:  # a different model grades the reports than writes them
+        option = model_option(settings.judge_model)
+        if not getattr(settings, f"{option.provider}_api_key"):
+            raise ValueError(f"JUDGE_MODEL={settings.judge_model} needs {option.provider.upper()}_API_KEY")
+        judge = make_llm(settings, option)
     return Deps(
         llm=make_llm(settings),
         embedder=make_embedder(settings),
         store=SqlVectorStore(),
-        search=make_search(settings),
-        fetcher=PageFetcher(settings.fetch_timeout_s, settings.max_doc_chars),
+        search=search,
+        fetcher=fetcher,
         settings=settings,
+        snapshots=snapshots,
+        judge_llm=judge,
     )
 
 
@@ -153,10 +169,19 @@ class ResearchService:
             with self._lock:
                 self._running.discard(job_id)
 
-    def approve(self, job_id: str, approved: bool = True, plan: dict | None = None, background: bool = True):
-        if not self._claim(job_id, ("awaiting_approval",)):
+    def approve(
+        self,
+        job_id: str,
+        approved: bool = True,
+        plan: dict | None = None,
+        background: bool = True,
+        report: str | None = None,
+    ):
+        """Answers whichever pause the job is in: the plan approval, or the low-confidence
+        review (where `report` optionally replaces the report with an edited one)."""
+        if not self._claim(job_id, ("awaiting_approval", "review_required")):
             raise InvalidJobState(f"job is {self.get_job_row(job_id).status}, not awaiting approval")
-        decision = {"approved": approved, "plan": plan}
+        decision = {"approved": approved, "plan": plan, "report": report}
         return self.submit(job_id, decision) if background else self.run(job_id, decision)
 
     def ask(self, job_id: str, question: str, background: bool = True):
@@ -251,6 +276,10 @@ class ResearchService:
             "artifacts": self.artifact_links(job),
             "followups": (job.result or {}).get("followups", []),
             "version": len((job.result or {}).get("versions", [])) + 1,
+            "low_confidence": (job.result or {}).get("low_confidence", False),
+            "reflections": (job.result or {}).get("reflections", []),
+            # While paused for review: the scores and the statements judged unsupported.
+            "review": (job.result or {}).get("review") if job.status == "review_required" else None,
         }
 
     def report_version(self, job_id: str, version: int) -> str | None:
@@ -318,11 +347,31 @@ class ResearchService:
                 self.graph_for(job.model).invoke(graph_input, config)
         except BudgetExceeded as e:
             log.error("job_budget_exceeded", error=str(e))
+            if self._keep_best_draft(config):
+                return self._sync(job_id)
             return self._sync(job_id, error=str(e))
         except Exception as e:
             log.exception("job_failed")
             return self._sync(job_id, error=f"{type(e).__name__}: {e}"[:1000])
         return self._sync(job_id)
+
+    def _keep_best_draft(self, config: dict) -> bool:
+        """The budget ran out after the first draft was scored (during reflection): the job still
+        has a scored report, so finish with the best draft so far rather than failing the job.
+        Not for follow-ups, whose report is the one being edited."""
+        snap = self.graph.get_state(config)
+        st = ResearchState.model_validate(snap.values) if snap.values else None
+        if not (st and st.best_report and not st.followups):
+            return False
+        log.warning("reflection_stopped_by_budget", round=st.reflect_round)
+        update: dict[str, Any] = {
+            "report": st.best_report,
+            "evaluation": st.best_evaluation,
+            "active": [],
+            "reflect_feedback": [],
+        }
+        self.graph.update_state(config, update, as_node="review")  # review leads to END
+        return True
 
     def _sync(self, job_id: str, error: str | None = None) -> str:
         snap = self.graph.get_state({"configurable": {"thread_id": job_id}})
@@ -339,8 +388,16 @@ class ResearchService:
             status = "failed"
             fields["error"] = error
         elif snap.interrupts:
-            status = "awaiting_approval"
-        elif not snap.next and st and st.approved is False:
+            pause = next((i.value for i in snap.interrupts if isinstance(i.value, dict)), {})
+            status = "review_required" if pause.get("type") == "review" else "awaiting_approval"
+            if status == "review_required":  # show the draft and its scores while it waits
+                evaluation = finalize_totals(st.evaluation, st) if st and st.evaluation else None
+                fields.update(
+                    report=st.report if st else None,
+                    evaluation=evaluation.model_dump() if evaluation else None,
+                    result={**result, "review": pause},
+                )
+        elif not snap.next and st and (st.approved is False or st.review_rejected):
             status = "rejected"
             fields["completed_at"] = _utcnow()
         elif not snap.next and st and st.report:
@@ -370,6 +427,8 @@ class ResearchService:
                 )
                 for s in st.sources
             ],
+            "low_confidence": st.low_confidence,
+            "reflections": [r.model_dump() for r in st.reflections],
             "claims": [
                 c.model_dump(
                     include={

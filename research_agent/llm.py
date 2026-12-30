@@ -276,6 +276,15 @@ def available_models(settings: Settings | None = None) -> list[ModelOption]:
     return sorted(options, key=lambda m: m.id != default_id)
 
 
+def model_option(model_id: str) -> ModelOption:
+    """Any "<provider>/<model>" id, in the catalog or not (e.g. a judge model)."""
+    provider, _, model = model_id.partition("/")
+    if provider not in ("openai", "anthropic") or not model:
+        raise ValueError(f"model ids look like openai/gpt-4.1 or anthropic/claude-haiku-5-5, not {model_id!r}")
+    known = next((m for m in CATALOG if m.id == model_id), None)
+    return known or ModelOption(model_id, provider, model, f"{provider} · {model}")
+
+
 def make_llm(settings: Settings | None = None, option: ModelOption | None = None) -> LLM:
     settings = settings or get_settings()
     if option is not None:

@@ -17,10 +17,17 @@ graph TD;
 	evaluate(evaluate)
 	followup_planner(followup_planner)
 	followup_approval(followup_approval)
+	reflect(reflect)
+	finalize(finalize)
+	review(review)
 	__end__([<p>__end__</p>]):::last
 	__start__ -.-> followup_planner;
 	__start__ -.-> planner;
+	evaluate -.-> finalize;
+	evaluate -.-> reflect;
 	extract_claims --> verify;
+	finalize -.-> __end__;
+	finalize -.-> review;
 	followup_approval -.-> __end__;
 	followup_approval -.-> search;
 	followup_planner --> followup_approval;
@@ -29,12 +36,14 @@ graph TD;
 	human_approval -.-> search;
 	ingest --> retrieve;
 	planner --> human_approval;
+	reflect -.-> search;
+	reflect -.-> writer;
 	retrieve --> extract_claims;
 	search --> ingest;
 	verify -.-> followup_search;
 	verify -.-> writer;
 	writer --> evaluate;
-	evaluate --> __end__;
+	review --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

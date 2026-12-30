@@ -129,6 +129,18 @@ class FollowUp(BaseModel):
     version: int | None = None  # the report version it produced (None: report unchanged)
 
 
+class Reflection(BaseModel):
+    """One round of the reflection loop: what it tried and whether the draft got better."""
+
+    round: int
+    queries: list[str] = Field(default_factory=list)  # searches for evidence
+    fixes: int = 0  # sentences to support with new evidence or drop
+    drops: int = 0  # sentences to remove
+    score_before: float = 0.0
+    score_after: float | None = None
+    kept: bool | None = None  # did this round's draft become the best one
+
+
 class ResearchState(BaseModel):
     job_id: str
     question: str
@@ -139,6 +151,15 @@ class ResearchState(BaseModel):
     # Subquestions the current pass researches; empty means all of them (the first run).
     active: list[str] = Field(default_factory=list)
     report_versions: list[str] = Field(default_factory=list)  # earlier reports, oldest first
+    # Reflection loop (first report only) and the low-confidence review
+    reflect_round: int = 0
+    reflections: list[Reflection] = Field(default_factory=list)
+    reflect_feedback: list[str] = Field(default_factory=list)  # for the writer's next draft
+    best_report: str | None = None
+    best_evaluation: Evaluation | None = None
+    best_score: float | None = None
+    low_confidence: bool = False  # shown with a caveat after review or auto-approval
+    review_rejected: bool = False
     sources: list[Source] = Field(default_factory=list)
     chunks: list[Chunk] = Field(default_factory=list)
     retrieved: dict[str, list[str]] = Field(default_factory=dict)  # subquestion id -> chunk ids
