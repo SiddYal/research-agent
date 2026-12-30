@@ -2,7 +2,7 @@
 
 1. Export statements to label, from benchmark jobs (run scripts/run_bench.py first):
 
-       python scripts/judge_labels.py export --n 40
+       python scripts/judge_labels.py export --n 40 --runs bench/runs/<run>.json
 
    This writes bench/judge_labels.jsonl: one statement per line, with the verified claims the
    judge sees for that report and "label": null.
@@ -32,40 +32,34 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LABELS = ROOT / "bench" / "judge_labels.jsonl"
+REPORTS = ROOT / "bench" / "reports"  # run records saved by run_bench.py
 
 
 def export(args) -> int:
-    import os
-
-    os.environ["DATABASE_URL"] = f"sqlite:///{Path(args.db).resolve().as_posix()}"
-    os.environ["DATABASE_URL_UNPOOLED"] = ""
-    os.environ["CHECKPOINT_URL"] = ""  # the bench's checkpoints sit beside bench.db
     sys.path.insert(0, str(ROOT))
     from research_agent.evaluation import report_body, statements
-    from research_agent.service import ResearchService
 
     if LABELS.exists() and not args.force:
         print(f"{LABELS} exists (it may hold your labels); pass --force to overwrite", file=sys.stderr)
         return 2
-    svc = ResearchService()
-    jobs = [j for j in svc.list_jobs(limit=500) if j["status"] == "completed"]
     pool = []
-    for j in jobs:
-        st = svc.state(j["job_id"])
-        if not st or not st.report:
-            continue
-        claims = [c.text for c in st.verified_claims if c.status == "verified"]
-        for sent in statements(report_body(st.report)):
-            pool.append({"job_id": j["job_id"], "question": st.question, "statement": sent, "claims": claims})
+    for run_file in args.runs:
+        for q in json.loads(Path(run_file).read_text(encoding="utf-8"))["questions"]:
+            record = REPORTS / f"{q['job_id']}.json"
+            if q["status"] != "completed" or not record.exists():
+                continue
+            st = json.loads(record.read_text(encoding="utf-8"))["state"]
+            claims = [c["text"] for c in st["verified_claims"] if c["status"] == "verified"]
+            for sent in statements(report_body(st["report"])):
+                pool.append({"question": st["question"], "statement": sent, "claims": claims, "job_id": q["job_id"]})
     if not pool:
-        print("no completed benchmark jobs found; run scripts/run_bench.py first", file=sys.stderr)
+        print("no completed jobs with saved reports in those run files", file=sys.stderr)
         return 2
     random.Random(args.seed).shuffle(pool)
     picked = pool[: args.n]
-    LABELS.parent.mkdir(parents=True, exist_ok=True)
-    with LABELS.open("w", encoding="utf-8") as f:
+    with LABELS.open("w", encoding="utf-8", newline="\n") as f:
         for i, row in enumerate(picked, 1):
-            f.write(json.dumps({"id": f"s{i:03d}", **row, "label": None}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"id": f"s{i:03d}", "label": None, **row}, ensure_ascii=False) + "\n")
     print(f"wrote {len(picked)} statements from {len({r['job_id'] for r in picked})} reports to {LABELS}")
     return 0
 
@@ -110,7 +104,7 @@ def main() -> int:
     e = sub.add_parser("export", help="sample statements to label from benchmark jobs")
     e.add_argument("--n", type=int, default=40)
     e.add_argument("--seed", type=int, default=7)
-    e.add_argument("--db", default=str(ROOT / "bench" / "bench.db"))
+    e.add_argument("--runs", nargs="+", required=True, help="run files to sample reports from")
     e.add_argument("--force", action="store_true")
     s = sub.add_parser("score", help="compare judge models with your labels")
     s.add_argument("--models", nargs="+", required=True)

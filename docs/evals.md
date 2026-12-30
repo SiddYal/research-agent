@@ -81,7 +81,7 @@ To choose it, label about 40 report statements by hand and measure each candidat
 labels ([`scripts/judge_labels.py`](../scripts/judge_labels.py) explains the labelling rule):
 
 ```bash
-python scripts/judge_labels.py export --n 40      # from benchmark jobs, into bench/judge_labels.jsonl
+python scripts/judge_labels.py export --n 40 --runs bench/runs/<run>.json   # into bench/judge_labels.jsonl
 # ... set each "label" to supported / unsupported by hand ...
 python scripts/judge_labels.py score --models openai/gpt-4.1-mini anthropic/claude-haiku-5-5
 ```
