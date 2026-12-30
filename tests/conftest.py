@@ -14,6 +14,10 @@ os.environ.setdefault("REPORTS_BUCKET", "")
 # Local mode unless a test switches to GitHub sign-in itself (tests/test_auth.py).
 os.environ["AUTH_MODE"] = "local"
 os.environ["ALLOWED_GITHUB_USERS"] = ""
+# Connectors: a throwaway vault key, and nothing configured from .env.
+os.environ["VAULT_KEY"] = "dGVzdC1rZXktZm9yLXVuaXQtdGVzdHMtMDEyMzQ1Njc="
+os.environ["GOOGLE_CLIENT_ID"] = os.environ["GOOGLE_CLIENT_SECRET"] = ""
+os.environ["MCP_SERVERS"] = "{}"
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-used")
 os.environ["LLM_PROVIDER"] = "openai"
 

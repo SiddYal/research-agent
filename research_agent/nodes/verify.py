@@ -170,7 +170,8 @@ def decide_status(
         status = "verified"
     elif len(support) == 1 and quality >= 0.8:
         status = "verified"
-        notes.append("single authoritative source")
+        own = any(sources[s].kind == "connector" for s in support if s in sources)
+        notes.append("from your own documents, not independently checked" if own else "single authoritative source")
     else:
         status = "uncertain"
         notes.append("not independently corroborated" if support else "no supporting evidence")
@@ -275,10 +276,16 @@ def verify_node(state: ResearchState, deps: Deps) -> dict:
 def _unresolved(state: ResearchState) -> list[VerifiedClaim]:
     """Uncorroborated claims from the current pass (earlier passes' verdicts are final)."""
     active = {sq.id for sq in state.active_subquestions()}
+    # A claim from the user's own documents is never turned into a web search: that would send
+    # their text to a search engine.
+    private = {s.id for s in state.sources if s.kind == "connector"}
     return [
         c
         for c in state.verified_claims
-        if c.status == "uncertain" and not c.contradicting_sources and c.subquestion_id in active
+        if c.status == "uncertain"
+        and not c.contradicting_sources
+        and c.subquestion_id in active
+        and not private & {c.source_id, *c.supporting_sources}
     ]
 
 

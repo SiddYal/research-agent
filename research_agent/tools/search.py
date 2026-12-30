@@ -55,13 +55,17 @@ class DuckDuckGoSearch:
         from ddgs import DDGS
         from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
-        try:
-            raw = DDGS(timeout=15).text(query, max_results=max_results) or []
-        except (RatelimitException, TimeoutException) as e:
-            raise TransientError(str(e)) from e
-        except DDGSException as e:  # "No results found" and similar
-            log.info("search_no_results", query=query, error=str(e))
-            return []
+        raw: list[dict] = []
+        # "No results" is often wrong the first time: ask again before believing it.
+        for attempt in range(2):
+            try:
+                raw = DDGS(timeout=15).text(query, max_results=max_results) or []
+            except (RatelimitException, TimeoutException) as e:
+                raise TransientError(str(e)) from e
+            except DDGSException as e:  # "No results found" and similar
+                log.info("search_no_results", query=query, error=str(e), attempt=attempt + 1)
+            if raw:
+                break
         return [SearchResult(r.get("title", ""), r["href"], r.get("body", "")) for r in raw if r.get("href")]
 
 

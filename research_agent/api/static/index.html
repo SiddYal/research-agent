@@ -125,6 +125,17 @@
   .rq { font-size: .9rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .recent .meta { display: flex; gap: 8px; align-items: center; }
   .empty { color: var(--muted); font-size: .9rem; }
+  .own { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+  .own .check { margin-top: 6px; }
+  #own-list button, .conn button { padding: 3px 9px; font-size: .82rem; }
+  .conn { border-top: 1px solid var(--line); padding: 10px 0; font-size: .9rem; }
+  .conn:first-of-type { border-top: 0; padding-top: 0; }
+  .conn .row { margin-top: 6px; gap: 6px; }
+  .conn input[type=text], .conn input[type=password] { margin-top: 6px; padding: 6px 9px; font-size: .88rem; }
+  .conn code { display: block; background: var(--soft); border-radius: 6px; padding: 8px; margin-top: 6px;
+               overflow-wrap: anywhere; font-size: .8rem; }
+  .notice { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 10px 12px;
+            margin-top: 12px; white-space: pre-wrap; font-size: .92rem; }
   footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 0 16px 24px; }
 </style>
 </head>
@@ -160,6 +171,22 @@
         <p class="hint"><span id="count">0</span>/500 characters. Specific, comparative questions work best.</p>
       </div>
     </div>
+    <div class="own" id="own">
+      <span style="font-size:.85rem;font-weight:600">Also research your own documents</span>
+      <div id="own-list"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="plain" id="add-pdf" style="padding:5px 12px;font-size:.88rem">Add a PDF</button>
+        <button class="plain hidden" id="drive-open" aria-expanded="false" style="padding:5px 12px;font-size:.88rem">Choose from Google Drive</button>
+        <input type="file" id="pdf" accept="application/pdf,.pdf" class="hidden" aria-label="PDF to upload">
+        <span class="hint" style="margin:0" id="own-hint"></span>
+      </div>
+      <div id="drive-picker" class="hidden" style="margin-top:10px">
+        <input type="text" id="drive-q" maxlength="200" placeholder="Search your Drive by name or content" aria-label="Search your Google Drive">
+        <div id="drive-results" style="margin-top:6px;max-height:240px;overflow-y:auto"></div>
+        <p class="hint">Only the files you tick are read.</p>
+      </div>
+      <div id="own-error" class="error hidden"></div>
+    </div>
     <div class="row">
       <label class="check"><input type="checkbox" id="auto"> Skip the plan review and start right away</label>
       <span class="spacer"></span>
@@ -175,6 +202,7 @@
     <div class="meta hidden" id="job-pass"></div>
     <ol class="steps" id="steps"></ol>
     <div id="job-error" class="error hidden"></div>
+    <div id="job-notices" class="notice hidden"></div>
     <div class="row hidden" id="retry-row"><button id="retry" class="ghost">Retry from where it stopped</button></div>
   </section>
 
@@ -247,6 +275,34 @@
     <h2>Your recent research</h2>
     <ul class="recent" id="recent"><li class="empty">Nothing yet.</li></ul>
   </section>
+  <section class="panel hidden" id="connections">
+    <h2>Connections</h2>
+    <div class="conn hidden" id="conn-gdrive">
+      <b>Google Drive</b> <span class="chip" id="gdrive-state"></span>
+      <p class="hint">Read-only. You pick which Docs, PDFs and text files each question may use.</p>
+      <div class="row"><a class="btn" style="padding:4px 10px;font-size:.85rem" id="gdrive-connect"
+        href="/connectors/gdrive/authorize">Connect</a><button class="danger" id="gdrive-off">Disconnect</button></div>
+    </div>
+    <div class="conn hidden" id="conn-postgres">
+      <b>Postgres database</b> <span class="chip" id="postgres-state"></span>
+      <div id="pg-form">
+        <p class="hint">Use a read-only database user. The connection string is stored encrypted.</p>
+        <input type="password" id="pg-dsn" autocomplete="off" placeholder="postgresql://user:password@host/db"
+          aria-label="Postgres connection string">
+        <div id="pg-tables"></div>
+        <div class="row"><button class="plain" id="pg-list">Show tables</button><button id="pg-save" class="hidden">Connect</button></div>
+      </div>
+      <div class="row"><button class="danger" id="postgres-off">Disconnect</button></div>
+    </div>
+    <div class="conn">
+      <b>Use from other AI tools</b>
+      <p class="hint">Add <span id="mcp-url"></span> as an MCP server, with a token as the Bearer key.</p>
+      <div id="token-new"></div>
+      <div id="token-list"></div>
+      <div class="row"><button class="plain" id="token-make">Create a token</button></div>
+    </div>
+    <div id="conn-error" class="error hidden"></div>
+  </section>
   <section class="panel">
     <h2>Example reports</h2>
     <ul class="recent" id="examples"><li class="empty">Loading…</li></ul>
@@ -315,6 +371,8 @@ function applyAuth() {
   show("ask", signedIn());
   show("signin", !signedIn());
   show("recent-panel", signedIn());
+  show("connections", signedIn());
+  if (signedIn()) loadConnections();
   show("new", signedIn());
   show("login", github && !signedIn());
   show("logout", github && signedIn());
@@ -354,7 +412,8 @@ $("submit").onclick = async () => {
   $("submit").disabled = true;
   try {
     const r = await api("/research", { method: "POST",
-      body: JSON.stringify({ question, model: $("model").value, auto_approve: $("auto").checked }) });
+      body: JSON.stringify({ question, model: $("model").value, auto_approve: $("auto").checked,
+        ...chosenSources() }) });
     openJob(r.job_id);
   } catch (e) { showError("submit-error", e.message); }
   $("submit").disabled = false;
@@ -371,6 +430,151 @@ function openJob(id) {
   poll();
   loadRecent();
 }
+
+// ---------------------------------------------------------------- your own documents
+let connectors = [], uploads = [];
+const picked = new Set();  // "upload:<id>", "drive:<id>" or a connector id
+const driveNames = new Map();  // file id -> name, for the ticked ones
+
+async function loadConnections() {
+  try { [connectors, uploads] = await Promise.all([api("/connectors"), api("/uploads")]); loadTokens(); }
+  catch { return; }
+  const have = new Set([...uploads.map((u) => `upload:${u.id}`), ...connectors.filter((c) => c.connected).map((c) => c.id)]);
+  [...picked].forEach((p) => have.has(p) || p.startsWith("drive:") || picked.delete(p));
+  const box = (key, label, extra) => {
+    const input = el("input", { type: "checkbox", checked: picked.has(key) });
+    input.onchange = () => { input.checked ? picked.add(key) : picked.delete(key); drawHint(); };
+    return el("div", { className: "row", style: "margin:0" }, el("label", { className: "check" }, input, label), ...(extra ? [extra] : []));
+  };
+  const others = connectors.filter((c) => !c.picked && c.connected);
+  const drive = connectors.some((c) => c.id === "gdrive" && c.connected);
+  show("drive-open", drive);
+  if (!drive) { closeDrive(); [...driveNames.keys()].forEach(dropDrive); }
+  $("own-list").replaceChildren(
+    ...others.map((c) => box(c.id, c.label)),
+    ...[...driveNames].map(([id, name]) => {
+      const off = el("button", { className: "plain", textContent: "Remove" });
+      off.setAttribute("aria-label", `Remove ${name}`);
+      off.onclick = () => { dropDrive(id); loadConnections(); if (!$("drive-picker").classList.contains("hidden")) searchDrive(); };
+      return el("div", { className: "row", style: "margin:0" }, el("span", { className: "check", textContent: `${name} (Google Drive)` }), off);
+    }),
+    ...uploads.map((u) => {
+      const del = el("button", { className: "plain", textContent: "Delete" });
+      del.setAttribute("aria-label", `Delete ${u.filename}`);
+      del.onclick = () => guard("own-error", async () => { await api(`/uploads/${u.id}`, { method: "DELETE" }); loadConnections(); });
+      return box(`upload:${u.id}`, `${u.filename} (${u.pages} ${u.pages === 1 ? "page" : "pages"})`, del);
+    }));
+  const canUpload = connectors.some((c) => c.id === "uploads");
+  show("add-pdf", canUpload);
+  show("own", canUpload || drive || others.length > 0);
+  drawHint();
+  for (const id of ["gdrive", "postgres"]) {
+    const c = connectors.find((x) => x.id === id);
+    show(`conn-${id}`, !!c);
+    if (!c) continue;
+    $(`${id}-state`).textContent = c.connected ? "Connected" : "Not connected";
+    $(`${id}-state`).className = `chip ${c.connected ? "completed" : ""}`;
+    show(`${id}-off`, c.connected);
+  }
+  show("gdrive-connect", !connectors.find((c) => c.id === "gdrive")?.connected);
+  show("pg-form", !connectors.find((c) => c.id === "postgres")?.connected);
+}
+
+function drawHint() {
+  $("own-hint").textContent = picked.size ? "Text from these is sent to the AI model you picked, never to the search engine." : "";
+}
+
+function chosenSources() {
+  const all = [...picked];
+  const ids = (kind) => all.filter((p) => p.startsWith(kind)).map((p) => p.slice(kind.length));
+  return { connectors: all.filter((p) => !p.includes(":")), uploads: ids("upload:"), drive_files: ids("drive:") };
+}
+
+async function guard(errorId, fn) {
+  show(errorId, false);
+  try { await fn(); } catch (e) { showError(errorId, e.message); }
+}
+
+function dropDrive(id) { picked.delete(`drive:${id}`); driveNames.delete(id); }
+function closeDrive() { show("drive-picker", false); $("drive-open").setAttribute("aria-expanded", "false"); }
+
+let driveSearch = 0;
+async function searchDrive() {
+  const mine = ++driveSearch;
+  await guard("own-error", async () => {
+    const files = await api(`/connectors/gdrive/files?q=${encodeURIComponent($("drive-q").value.trim())}`);
+    if (mine !== driveSearch) return;  // a newer search has started
+    $("drive-results").replaceChildren(...(files.length ? files.map((f) => {
+      const input = el("input", { type: "checkbox", checked: driveNames.has(f.id) });
+      input.onchange = () => {
+        if (input.checked) { picked.add(`drive:${f.id}`); driveNames.set(f.id, f.name); } else dropDrive(f.id);
+        loadConnections();
+      };
+      const when = f.modified_at ? `, ${toDate(f.modified_at).toLocaleDateString()}` : "";
+      return el("label", { className: "check", style: "margin-top:4px" }, input, el("span", { textContent: f.name + when }));
+    }) : [el("p", { className: "hint", textContent: "No Docs, PDFs or text files match." })]));
+  });
+}
+$("drive-open").onclick = () => {
+  if (!$("drive-picker").classList.contains("hidden")) return closeDrive();
+  show("drive-picker"); $("drive-open").setAttribute("aria-expanded", "true");
+  searchDrive(); $("drive-q").focus();
+};
+let driveTimer = null;
+$("drive-q").oninput = () => { clearTimeout(driveTimer); driveTimer = setTimeout(searchDrive, 350); };
+
+$("add-pdf").onclick = () => $("pdf").click();
+$("pdf").onchange = () => guard("own-error", async () => {
+  const file = $("pdf").files[0];
+  if (!file) return;
+  const body = new FormData();
+  body.append("file", file);
+  $("add-pdf").disabled = true; $("add-pdf").textContent = "Reading…";
+  try {
+    const up = await api("/uploads", { method: "POST", body, headers: {} });
+    picked.add(`upload:${up.id}`);
+    await loadConnections();
+  } finally { $("add-pdf").disabled = false; $("add-pdf").textContent = "Add a PDF"; $("pdf").value = ""; }
+});
+
+$("pg-dsn").oninput = () => { $("pg-tables").replaceChildren(); show("pg-save", false); };
+$("pg-list").onclick = () => guard("conn-error", async () => {
+  const { tables } = await api("/connectors/postgres/tables", { method: "POST", body: JSON.stringify({ connection_string: $("pg-dsn").value }) });
+  $("pg-tables").replaceChildren(...(tables.length
+    ? tables.map((t) => el("label", { className: "check" }, el("input", { type: "checkbox", value: t }), t))
+    : [el("p", { className: "hint", textContent: "No tables this user can see." })]));
+  show("pg-save", tables.length > 0);
+});
+$("pg-save").onclick = () => guard("conn-error", async () => {
+  const tables = [...$("pg-tables").querySelectorAll("input:checked")].map((i) => i.value);
+  if (!tables.length) throw new Error("Pick at least one table.");
+  await api("/connectors/postgres", { method: "POST", body: JSON.stringify({ connection_string: $("pg-dsn").value, tables }) });
+  $("pg-dsn").value = ""; $("pg-tables").replaceChildren(); show("pg-save", false);
+  picked.add("postgres");
+  loadConnections();
+});
+for (const id of ["gdrive", "postgres"]) $(`${id}-off`).onclick = () =>
+  guard("conn-error", async () => { await api(`/connectors/${id}`, { method: "DELETE" }); loadConnections(); });
+
+async function loadTokens() {
+  $("mcp-url").textContent = `${location.origin}/mcp/`;
+  const list = await api("/tokens");
+  $("token-list").replaceChildren(...list.map((t) => {
+    const b = el("button", { className: "danger", textContent: "Revoke" });
+    b.onclick = () => guard("conn-error", async () => { await api(`/tokens/${t.id}`, { method: "DELETE" }); $("token-new").replaceChildren(); loadTokens(); });
+    const used = t.last_used ? `last used ${toDate(t.last_used).toLocaleDateString()}` : "never used";
+    return el("div", { className: "row" }, el("span", { textContent: `${t.name}, ${used}` }), b);
+  }));
+}
+$("token-make").onclick = () => guard("conn-error", async () => {
+  const t = await api("/tokens", { method: "POST", body: JSON.stringify({ name: `Token ${new Date().toLocaleDateString()}` }) });
+  $("token-new").replaceChildren(el("p", { className: "hint", textContent: "Copy this now; it won't be shown again." }), el("code", { textContent: t.token }));
+  loadTokens();
+});
+
+const connectNote = new URLSearchParams(location.search);
+if (connectNote.has("connect_error")) showError("conn-error", "Google Drive wasn't connected. Try again, and leave the Drive permission ticked.");
+if (connectNote.has("connect_error") || connectNote.has("connected")) history.replaceState(null, "", location.pathname);
 
 // ---------------------------------------------------------------- progress
 function renderSteps(job) {
@@ -431,6 +635,8 @@ async function poll() {
   showError("job-error", job.status === "failed" ? `Something went wrong: ${job.error || "unknown error"}` :
                          job.status === "rejected" ? "You rejected the plan, so no research was done. Rephrase your question and start again." : "");
   show("retry-row", job.status === "failed");
+  $("job-notices").textContent = (job.notices || []).join("\n");
+  show("job-notices", (job.notices || []).length > 0);
 
   lastJob = job;
   const fu = job.followups?.at(-1);

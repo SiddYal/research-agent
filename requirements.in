@@ -28,3 +28,7 @@ python-dotenv>=1.1
 boto3>=1.35  # S3-compatible object storage (Neon Object Storage)
 authlib>=1.6
 itsdangerous>=2.2
+mcp>=2.4
+pypdf>=7.4
+python-multipart>=0.0.20
+cryptography>=50

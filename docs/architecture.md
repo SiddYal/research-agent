@@ -50,6 +50,12 @@ The diagram LangGraph generates from the compiled graph is in [graph.mmd](graph.
 | `followup_planner` | A reader's follow-up question → 1–3 new subquestions, skipping what the report already covers | [nodes/followups.py](../research_agent/nodes/followups.py) |
 | `followup_approval` | `interrupt()`, like `human_approval`, for the follow-up's subquestions (skipped for auto-approved jobs) | [nodes/followups.py](../research_agent/nodes/followups.py) |
 
+## Your own documents, and MCP
+
+The `search` node also asks the user's connectors (PDF uploads, Postgres, Google Drive, MCP servers)
+and adds what they return as sources. The agent is itself an MCP server at `/mcp/`. See
+[connectors.md](connectors.md).
+
 ## Follow-up questions
 
 `POST /research/{id}/followup` re-enters the finished job's checkpoint thread from `START`, which routes

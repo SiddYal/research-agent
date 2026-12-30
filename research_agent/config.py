@@ -94,6 +94,23 @@ class Settings(BaseSettings):
     allowed_github_users: str | None = None  # comma-separated logins; unset = anyone
     secure_cookies: bool = False  # set true behind HTTPS so the cookie is never sent over plain HTTP
 
+    # Connectors: research a user's own documents and data beside the web.
+    connectors_enabled: str = "uploads,postgres,gdrive"  # comma-separated; MCP servers are listed below
+    connector_results_per_query: int = 3
+    connector_max_sources: int = 8  # per research pass, on top of the web sources
+    connector_max_chars: int = 200_000  # per document
+    connector_timeout_s: float = 20.0
+    upload_max_mb: int = 10
+    upload_max_files: int = 20  # per user
+    # Encrypts stored connector credentials: one Fernet key, or several separated by commas
+    # (the first encrypts, all decrypt) to rotate. Unset: connectors that need credentials are off.
+    vault_key: str | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    # Remote MCP servers to research, as JSON; set by the operator, never by users:
+    # {"notes": {"label": "Team notes", "url": "https://...", "search_tool": "search", "read_tool": "get"}}
+    mcp_servers: dict[str, dict] = {}
+
     log_level: str = "INFO"
     log_json: bool = False
 
@@ -115,6 +132,9 @@ class Settings(BaseSettings):
         "github_client_secret",
         "session_secret",
         "allowed_github_users",
+        "vault_key",
+        "google_client_id",
+        "google_client_secret",
         mode="before",
     )
     @classmethod

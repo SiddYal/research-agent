@@ -6,11 +6,27 @@ traced back to the request that caused it from the logs alone.
 """
 
 import logging
+import re
 import sys
+from collections.abc import MutableMapping
+from typing import Any
 
 import structlog
 
 _configured = False
+
+_SECRET = re.compile(r"(^|_)(token|secret|password|authorization|cookie|api_key|credentials?|dsn)$", re.I)
+
+
+def redact_secrets(_logger: Any, _method: str, event: MutableMapping[str, Any]) -> MutableMapping[str, Any]:
+    """Blanks any log field named like a secret, however deep (token counts are fine)."""
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: "[redacted]" if _SECRET.search(str(k)) else clean(v) for k, v in value.items()}
+        return [clean(v) for v in value] if isinstance(value, list) else value
+
+    return clean(event)
 
 
 def configure_logging(level: str = "INFO", json: bool = False) -> None:
@@ -25,6 +41,7 @@ def configure_logging(level: str = "INFO", json: bool = False) -> None:
             structlog.processors.TimeStamper(fmt="iso", utc=True),
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
+            redact_secrets,
             renderer,
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.getLevelName(level.upper())),

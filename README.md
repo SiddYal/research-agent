@@ -88,10 +88,12 @@ docker compose up --build
 | Method | Path | |
 |---|---|---|
 | `GET` | `/models` | AI models the server can use (a provider appears once its API key is set) |
+| `GET`/`POST`/`DELETE` | `/connectors`, `/uploads`, `/tokens` | your own documents and data to research, and API tokens |
+| `POST` | `/mcp/` | the agent as an MCP server (see [connectors](docs/connectors.md)) |
 | `GET` | `/examples`, `/examples/{slug}` | the checked-in example reports, public |
 | `GET` | `/me` | who is signed in (`auth_mode`, `user`) |
 | `GET`/`POST` | `/auth/login`, `/auth/logout` | sign in with GitHub, sign out |
-| `POST` | `/research` | `{"question": "...", "model": "openai/gpt-4.1-mini", "auto_approve": false}` → `202 {job_id}` |
+| `POST` | `/research` | `{"question": "...", "model": "openai/gpt-4.1-mini", "auto_approve": false, "connectors": [], "uploads": []}` → `202 {job_id}` |
 | `GET` | `/research/{id}` | status, plan, per-node timeline, metrics, cost |
 | `POST` | `/research/{id}/approve` | `{"approved": true, "plan": <optional edited plan>}` |
 | `POST` | `/research/{id}/resume` | retry a failed job from its last checkpoint |
@@ -198,6 +200,9 @@ for the full list.
 | `MAX_REFLECT_ROUNDS` | 2 | revision rounds for weak first drafts (`0` turns reflection off) |
 | `REFLECT_MIN_COVERAGE` / `REFLECT_MAX_HALLUCINATION` | 0.8 / 0.05 | below or above these, a draft is revised |
 | `REVIEW_MIN_COVERAGE` / `REVIEW_MAX_HALLUCINATION` | 0.6 / 0.15 | a final report past these pauses for review |
+| `VAULT_KEY` | – | encrypts saved connector credentials; connectors that need them are off without it |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | enables the Google Drive connector |
+| `MCP_SERVERS` | – | remote MCP servers to research, as JSON |
 | `JUDGE_MODEL` | writer's model | the hallucination judge, e.g. `anthropic/claude-haiku-5-5` |
 | `AUTH_MODE` | auto | `github` (sign-in; set it when hosted) or `local` (no sign-in); auto picks `github` when `GITHUB_CLIENT_ID` is set |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | – | GitHub OAuth app; callback `<base url>/auth/callback` |
@@ -249,6 +254,9 @@ variables. Railway works the same way.
   owner and are unreachable when hosted.
 - **CSRF:** besides `SameSite=Lax`, writes are refused when the `Origin` is another site, and
   `/research` writes must be JSON, which a plain HTML form can't send.
+- **Your documents:** connector credentials are encrypted with a key kept outside the database, API
+  tokens are stored only as hashes, and text from your own documents is never turned into a web
+  search. Details and limits are in [docs/connectors.md](docs/connectors.md).
 - **Spend:** rate limits per user (per IP when signed out), a per-job budget, and daily caps per
   user and for everyone together.
 - **Untrusted content:** scraped pages are sanitized, delimited and never shown to the writer, and

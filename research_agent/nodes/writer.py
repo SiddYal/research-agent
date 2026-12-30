@@ -45,6 +45,26 @@ def format_claims(claims: list[VerifiedClaim]) -> str:
     )
 
 
+def _locations(state: ResearchState, src: Source) -> str:
+    """Where in a user's document the claims came from: " Page 4, Page 7." or the table rows."""
+    if src.kind != "connector":
+        return ""
+    chunks = state.chunk_map()
+    ids = [c.chunk_id for c in state.verified_claims if c.status == "verified"]
+    ids += [
+        e.chunk_id
+        for c in state.verified_claims
+        if c.status == "verified"
+        for e in c.evidence
+        if e.stance == "supports"
+    ]
+    used = sorted(
+        {(chunks[i].position, chunks[i].section) for i in ids if i in chunks and chunks[i].source_id == src.id}
+    )
+    names = list(dict.fromkeys(section for _, section in used if section))
+    return f" {', '.join(names[:8])}{', ...' if len(names) > 8 else ''}." if names else ""
+
+
 def appendix(state: ResearchState, report_body: str) -> str:
     """Deterministic sections: unverified claims and references (never LLM-written)."""
     flagged = [c for c in state.verified_claims if c.status != "verified"]
@@ -69,7 +89,8 @@ def appendix(state: ResearchState, report_body: str) -> str:
         src: Source | None = state.source(sid)
         if src:
             date_s = f" ({src.published[:10]})" if src.published else ""
-            parts.append(f"- [{sid}] {src.title or src.domain}{date_s}. <{src.url}>")
+            link = f" <{src.url}>" if src.url.startswith("http") else ""
+            parts.append(f"- [{sid}] {src.title or src.domain}{date_s}.{_locations(state, src)}{link}")
     return "\n".join(parts)
 
 

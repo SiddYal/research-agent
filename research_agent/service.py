@@ -21,6 +21,7 @@ from langgraph.types import Command
 from sqlalchemy import CursorResult, func, or_, select, update
 
 from research_agent.config import Settings, get_settings
+from research_agent.connectors.hub import ConnectorHub
 from research_agent.db import ResearchJob, TimelineRecord, session_scope
 from research_agent.db.vectors import SqlVectorStore
 from research_agent.evaluation import finalize_totals
@@ -78,6 +79,7 @@ def default_deps(settings: Settings) -> Deps:
         settings=settings,
         snapshots=snapshots,
         judge_llm=judge,
+        connectors=ConnectorHub(settings),
     )
 
 
@@ -99,6 +101,7 @@ class ResearchService:
             self.models = [ModelOption(deps.llm.model, "custom", deps.llm.model, deps.llm.model)]
         self.deps = deps
         self.deps.on_event = self._record_event
+        self.connectors = self.deps.connectors = self.deps.connectors or ConnectorHub(self.settings)
         self.checkpointer = checkpointer or make_checkpointer(self.settings)
         self.artifacts = make_artifact_store(self.settings)
         # One compiled graph per model, all sharing the checkpointer; the default model's
@@ -129,7 +132,12 @@ class ResearchService:
         client_ip: str | None = None,
         model: str | None = None,
         user_id: int | None = None,
+        connectors: list[str] | None = None,
+        uploads: list[str] | None = None,
+        drive_files: list[str] | None = None,
     ) -> str:
+        """`connectors`, `uploads` and `drive_files`: the user's own data to research too, already checked
+        with ConnectorHub.check."""
         model = model or self.default_model
         if model not in {m.id for m in self.models}:
             raise ValueError(f"unknown model {model!r}")
@@ -144,6 +152,11 @@ class ResearchService:
                     auto_approve=auto_approve,
                     client_ip=client_ip,
                     user_id=user_id,
+                    inputs={
+                        "connectors": connectors or [],
+                        "uploads": uploads or [],
+                        "drive_files": drive_files or [],
+                    },
                 )
             )
         log.info("job_created", job_id=job_id, model=model)
@@ -277,6 +290,9 @@ class ResearchService:
             "followups": (job.result or {}).get("followups", []),
             "version": len((job.result or {}).get("versions", [])) + 1,
             "low_confidence": (job.result or {}).get("low_confidence", False),
+            "inputs": job.inputs or {},
+            # Problems with the user's own documents. Failed web searches are routine and only logged.
+            "notices": [e for e in (job.result or {}).get("errors", []) if not e.startswith("search failed")],
             "reflections": (job.result or {}).get("reflections", []),
             # While paused for review: the scores and the statements judged unsupported.
             "review": (job.result or {}).get("review") if job.status == "review_required" else None,
@@ -335,8 +351,15 @@ class ResearchService:
         elif snap.values:
             graph_input = None  # continue from the last checkpoint
         else:
+            inputs = job.inputs or {}
             graph_input = ResearchState(
-                job_id=job_id, question=job.question, auto_approve=job.auto_approve
+                job_id=job_id,
+                question=job.question,
+                auto_approve=job.auto_approve,
+                user_id=job.user_id,
+                connectors=inputs.get("connectors", []),
+                uploads=inputs.get("uploads", []),
+                drive_files=inputs.get("drive_files", []),
             ).model_dump()
 
         self._update(job_id, status="running", error=None)
@@ -423,7 +446,17 @@ class ResearchService:
         return {
             "sources": [
                 s.model_dump(
-                    include={"id", "url", "title", "domain", "published", "fetched", "quality", "injection_flags"}
+                    include={
+                        "id",
+                        "url",
+                        "title",
+                        "domain",
+                        "published",
+                        "fetched",
+                        "quality",
+                        "injection_flags",
+                        "kind",
+                    }
                 )
                 for s in st.sources
             ],
