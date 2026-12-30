@@ -14,6 +14,7 @@ from research_agent.logging import get_logger
 from research_agent.state import ResearchState, TimelineEvent
 from research_agent.tools.fetch import PageFetcher
 from research_agent.tools.search import SearchProvider
+from research_agent.tools.snapshot import SnapshotStore
 
 log = get_logger(__name__)
 
@@ -29,6 +30,8 @@ class Deps:
     fetcher: PageFetcher
     settings: Settings = field(default_factory=get_settings)
     on_event: Callable[[str, TimelineEvent], None] = lambda job_id, event: None
+    snapshots: SnapshotStore | None = None  # set when the web (and plans) are recorded or replayed
+    judge_llm: LLM | None = None  # the hallucination judge; None = the writer's model
 
 
 def _now() -> datetime:

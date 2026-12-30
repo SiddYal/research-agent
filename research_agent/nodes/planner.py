@@ -32,6 +32,13 @@ Today's date is {today}."""
 def planner_node(state: ResearchState, deps: Deps) -> dict:
     from datetime import date
 
+    # Benchmarks replay the plan with the web: the same question then runs the same searches,
+    # so a before/after comparison reads the same pages.
+    if deps.snapshots is not None:
+        found, saved = deps.snapshots.load("plan", state.question)
+        if found:
+            return {"plan": Plan.model_validate(saved)}
+
     max_q = deps.settings.max_subquestions
     out = deps.llm.structured(
         PLANNER_SYSTEM.format(min_q=min(3, max_q), max_q=max_q, today=date.today().isoformat()),
@@ -50,6 +57,8 @@ def planner_node(state: ResearchState, deps: Deps) -> dict:
             for i, sq in enumerate(out.subquestions[:max_q], 1)
         ],
     )
+    if deps.snapshots is not None and deps.snapshots.mode != "replay":
+        deps.snapshots.save("plan", state.question, plan.model_dump())
     return {"plan": plan}
 
 

@@ -1,0 +1,103 @@
+# Benchmark questions for scripts/run_bench.py.
+#
+# must_cover: terms a good report on the question should mention; recall is the share found
+#   in the report body (case-insensitive, substring, so "retriev" matches "retrieval").
+#   These are a first draft: review and adjust them before relying on the numbers.
+# holdout: never used to tune thresholds or prompts; reported separately so the reported
+#   numbers aren't fitted to the questions they're measured on.
+# freshness_required: the answer depends on recent sources.
+
+questions:
+  # ----- comparison
+  - id: c01
+    type: comparison
+    question: How do pgvector, Pinecone and Weaviate compare for retrieval-augmented generation?
+    must_cover: [HNSW, Postgres, managed, open-source, hybrid]
+  - id: c02
+    type: comparison
+    question: How do LangGraph, CrewAI and AutoGen differ as frameworks for building AI agents?
+    must_cover: [graph, role, conversation, multi-agent, state]
+  - id: c03
+    type: comparison
+    question: How do PostgreSQL and MySQL differ for web applications?
+    must_cover: [MVCC, JSON, replication, extension]
+  - id: c04
+    type: comparison
+    question: How do Rust and Go compare for building backend services?
+    must_cover: [memory safety, garbage collect, concurrency, compile]
+  - id: c05
+    type: comparison
+    question: How do AWS Lambda, Google Cloud Run and Azure Functions compare for serverless APIs?
+    must_cover: [cold start, container, pricing, timeout]
+
+  # ----- explanation
+  - id: e01
+    type: explanation
+    question: How does retrieval-augmented generation reduce hallucinations in large language models?
+    must_cover: [retriev, grounding, embedding, source]
+  - id: e02
+    type: explanation
+    question: What is a KV cache in transformer inference and why does it matter?
+    must_cover: [attention, memory, token, latency]
+  - id: e03
+    type: explanation
+    question: How does HNSW indexing work for approximate nearest neighbor search?
+    must_cover: [graph, layer, recall, approximate]
+  - id: e04
+    type: explanation
+    question: What is the OAuth 2.0 authorization code flow and why is PKCE recommended?
+    must_cover: [authorization code, redirect, PKCE, access token]
+  - id: e05
+    type: explanation
+    question: How do solid-state batteries differ from lithium-ion batteries?
+    must_cover: [electrolyte, energy density, dendrite, safety]
+
+  # ----- current events
+  - id: n01
+    type: current-events
+    freshness_required: true
+    question: What is driving the growth in AI data center power demand, and how are operators responding?
+    must_cover: [electricity, GPU, cooling, grid]
+  - id: n02
+    type: current-events
+    freshness_required: true
+    question: What is the current state of nuclear fusion energy research?
+    must_cover: [ITER, tokamak, net energy, plasma]
+  - id: n03
+    type: current-events
+    freshness_required: true
+    question: How are the EU AI Act's obligations being phased in?
+    must_cover: [high-risk, general-purpose, prohibited, obligation]
+
+  # ----- ambiguous (the agent has to scope the question itself)
+  - id: a01
+    type: ambiguous
+    question: Is Python fast?
+    must_cover: [interpret, C extension, PyPy, GIL]
+  - id: a02
+    type: ambiguous
+    question: What is the best database?
+    must_cover: [workload, relational, NoSQL, scal]
+
+  # ----- held out: report on these, never tune on them
+  - id: h01
+    type: comparison
+    holdout: true
+    question: How do Apache Kafka and RabbitMQ differ for event streaming?
+    must_cover: [log, queue, throughput, retention]
+  - id: h02
+    type: explanation
+    holdout: true
+    question: How does mixture-of-experts work in large language models?
+    must_cover: [expert, router, sparse, parameter]
+  - id: h03
+    type: current-events
+    holdout: true
+    freshness_required: true
+    question: What is the state of quantum error correction research?
+    must_cover: [logical qubit, error rate, surface code, threshold]
+  - id: h04
+    type: ambiguous
+    holdout: true
+    question: Should I use microservices?
+    must_cover: [monolith, complexity, team, deploy]

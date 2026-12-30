@@ -14,3 +14,8 @@ __pycache__/
 *.xlsx
 .neon
 node_modules/
+
+# Benchmark: local job database, reports and recorded web pages (large, regenerable)
+bench/*.db*
+bench/reports/
+bench/snapshots/

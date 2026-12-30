@@ -12,6 +12,7 @@ from collections.abc import Callable
 from research_agent import evaluation as evaluation_mod
 from research_agent.nodes import followups as followups_mod
 from research_agent.nodes import planner as planner_mod
+from research_agent.nodes import reflect as reflect_mod
 from research_agent.nodes import verify as verify_mod
 from research_agent.nodes import writer as writer_mod
 from research_agent.tools import retrieval as retrieval_mod
@@ -110,6 +111,15 @@ class FakeLLM:
         self.stance = stance
         self.fail_on = fail_on
         self.calls: list[tuple[str, str]] = []  # (schema name, user prompt)
+        # Test controls for the reflection loop: which statement indexes the judge marks
+        # unsupported in each draft (1 = the first report written), and a writer that
+        # ignores revision feedback.
+        self.unsupported_by_draft: dict[int, list[int]] = {}
+        self.stubborn = False
+
+    @property
+    def drafts(self) -> int:
+        return sum(1 for name, _ in self.calls if name == "text")
 
     def structured(self, system, user, schema, max_tokens=4000):
         self.calls.append((schema.__name__, user))
@@ -182,18 +192,35 @@ class FakeLLM:
                 verdicts.append(verify_mod._ClaimVerdict(claim_id=claim_id, assessments=assessments))
             return schema(verdicts=verdicts)
         if schema is evaluation_mod._Judgement:
+            unsupported = self.unsupported_by_draft.get(self.drafts, [])
             return schema(
                 statements=[
-                    evaluation_mod._Judged(index=int(i), supported=True)
+                    evaluation_mod._Judged(index=int(i), supported=int(i) not in unsupported)
                     for i in _ids(r"^\[(\d+)\]", user) or _ids(r"\n\[(\d+)\]", user)
                 ]
             )
+        if schema is reflect_mod._Triage:
+            # Sentences about the tower are worth sourcing (searching "visitors" finds a new page);
+            # anything else is dropped.
+            fixes = []
+            for i, sent in re.findall(r"^\[(\d+)\] (.*)$", user, re.M):
+                keep = "Eiffel" in sent
+                fixes.append(
+                    reflect_mod._Fix(
+                        index=int(i),
+                        action="needs_evidence" if keep else "remove",
+                        query="eiffel tower visitors per year" if keep else "",
+                    )
+                )
+            return schema(fixes=fixes)
         raise NotImplementedError(schema.__name__)
 
     def text(self, system, user, max_tokens=4000):
         self.calls.append(("text", user))
-        claims = re.findall(r"- \(Q\d+\) (.*?) \[sources: ([^\]]+)\]", user)
+        claims = re.findall(r"- \((?:Q|R)[\d.]+\) (.*?) \[sources: ([^\]]+)\]", user)
         lines = ["# Eiffel Tower report", "", "## Executive summary", ""]
         lines += [f"{text.rstrip('.')} [{srcs}]." for text, srcs in claims]
-        lines += ["", "## Conclusion", "", "The evidence above is drawn from the verified claims only."]
+        # An uncited closing sentence keeps coverage below 100%; a revision drops it unless stubborn.
+        if self.stubborn or "Revision request" not in user:
+            lines += ["", "## Conclusion", "", "The evidence above is drawn from the verified claims only."]
         return "\n".join(lines)

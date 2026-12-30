@@ -35,7 +35,15 @@ def _db():
 
 @pytest.fixture
 def settings() -> Settings:
-    return get_settings().model_copy(update={"max_verification_rounds": 1, "llm_sanitizer": True})
+    # Reflection and the low-confidence review are off here; tests/test_reflect.py turns them on.
+    return get_settings().model_copy(
+        update={
+            "max_verification_rounds": 1,
+            "llm_sanitizer": True,
+            "max_reflect_rounds": 0,
+            "review_low_confidence": False,
+        }
+    )
 
 
 @pytest.fixture
