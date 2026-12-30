@@ -50,46 +50,46 @@ embedding request per claim, and nearly everything ran one call after another.
 
 ## Measured effect
 
-Measured 2026-12-29 (local time) against the reflection-loop runs in [evals.md](evals.md): the same 19
-questions, saved pages, model (gpt-4.1-mini) and three jobs at a time. Three passes were planned,
-but the OpenAI credit ran out late in the second, so **37 of 57 jobs completed**: all of pass 1, all
-but one question of pass 2, none of pass 3. The baseline column uses the same 37 question-and-pass
-pairs. No completed job had a failed step.
+Measured 2026-12-29 and 30 (local time) against the reflection-loop runs in [evals.md](evals.md): the
+same 19 questions, three passes, saved pages, model (gpt-4.1-mini) and three jobs at a time. All 57
+jobs completed, in two sittings: the OpenAI credit ran out after 37, and the 20 failed jobs were run
+again later with the same code.
 
 | | Before | After | Change |
 |---|---|---|---|
-| Time per job, mean | 226 s | 115 s | -49% |
-| Time per job, median | 241 s | 107 s | -56% |
-| Cost per job | $0.073 | $0.075 | about the same |
-| Citation coverage | 88.5% | 90.4% | +1.9 points |
-| Hallucination risk | 1.8% | 0.6% | -1.1 points |
+| Time per job, mean | 233 s | 117 s | -50% |
+| Time per job, median | 246 s | 112 s | -55% |
+| Time per job, 95th percentile | 338 s | 199 s | -41% |
+| Cost per job | $0.074 | $0.076 | about the same |
+| Citation coverage | 87.9% | 91.1% | +3.1 points |
+| Hallucination risk | 2.3% | 0.6% | -1.7 points |
 
-Every one of the 19 questions got faster on average. Against all 57 baseline jobs the results are
-much the same: 233 s to 115 s on average, and the slowest 5% of jobs take 199 s or more instead of
-338 s or more. Quality is inside the limits set beforehand (coverage within 2 points, hallucination
-risk within 1). The small quality gains are not claimed as an effect: nothing here was meant to
-improve quality, and the judge is uncalibrated.
+Every one of the 19 questions got faster on average; the 95% bootstrap interval over questions for
+the time saved is 95 to 137 seconds. Quality did not get worse, which was the condition set
+beforehand (coverage down no more than 2 points, hallucination risk up no more than 1). The quality
+gains are not claimed as an effect: nothing here was meant to improve quality, the interval for
+coverage includes zero, and the judge is uncalibrated.
 
-Where the time went, per completed job (all 57 baseline jobs against the 37):
+Where the time went, per job:
 
 | Step | Before | After | Model calls |
 |---|---|---|---|
-| Verify claims | 119 s | 37 s | 64 to 16 |
+| Verify claims | 119 s | 39 s | 64 to 16 |
 | Extract claims | 40 s | 13 s | 8 to 8 |
-| Retrieve and rerank | 28 s | 10 s | 16 to 10 |
-| Write | 34 s | 40 s | 2 to 2 |
+| Retrieve and rerank | 28 s | 11 s | 16 to 10 |
+| Write | 34 s | 39 s | 2 to 2 |
 
-Writing is now the longest step. It is one long call per draft, so running calls together can't
+Writing now takes as long as verification. It is one long call per draft, so running calls together can't
 shorten it.
 
 Limits:
 
 - "Before" is the Phase 2 code and "after" has Phases 3 and 4. The benchmark uses no connectors.
 - Saved pages load instantly, so this says nothing about parallel web searches or the page cache.
-- Costs are at full token prices on both sides. About 13% of prompt tokens (599,040 of 4,624,424)
+- Costs are at full token prices on both sides. About 9% of prompt tokens (628,992 of 6,992,643)
   came from OpenAI's cache, so the real bill was somewhat lower.
 
-Run files: `20261230-045233-loop-on.json` and `20261230-060845-p4.json`, both in `bench/runs/`.
+Run files: `20261230-045233-loop-on.json` and `20261230-060845-p4-complete.json`, both in `bench/runs/`.
 
 ## Not done yet
 
